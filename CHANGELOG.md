@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.3.0
+
+- New **My Hangar** section (requested by bobinson): own aircraft and give them parking spots.
+  - **Register This Aircraft** makes the aircraft you're in (or within 35 m of) yours, with its
+    installed weapons and mods.
+  - **Park It Here (New Spot)** saves where the aircraft stands as a parking spot, with a name
+    you type (for example "VCIA Hangar 2" or "Ambrosia strip"). One aircraft per spot.
+  - Each owned aircraft with a spot **waits there**: when you come within about 150 m and it
+    isn't already out in the world, it is spawned on its spot with its saved weapons and mods.
+    Owned aircraft, spots and loadouts are kept across restarts.
+  - Per aircraft: **Send to Its Spot** (with you inside, you both go there; an empty one out
+    elsewhere goes back and waits), **Assign Parking Spot**, **Mark on Map**, **Remove from My
+    Hangar**. Spots can be renamed, deleted or marked on the map, and parked aircraft show on the
+    map (Map Blips, on by default).
+- New **HOTAS Check** page: a live readout of joysticks and throttles (Logitech/Saitek X56 and
+  other DirectInput/HID game controllers): device names, axes and buttons, plus "Log Devices to
+  viper.log". Read-only for now: it does not steer the aircraft yet.
+- No new or changed keys: everything is in the Aircraft Tools menu (F10).
+
 ## v0.2.3
 
 - Menu text fits on screen. Shorter rows: "Flight Ceiling & HUD", "This Aircraft (N items)",

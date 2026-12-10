@@ -7,6 +7,10 @@
 //! - **Weaponized Aircraft**: spawns military and other aircraft variants from the live vehicle
 //!   catalog and installs the game's vehicle custom items (weapons, missiles, turrets) on the
 //!   current or nearest aircraft, by slot or all at once.
+//! - **My Hangar**: register aircraft as yours, record parking spots (at airstrips, the airport,
+//!   helipads) and have each owned aircraft wait on its spot, across restarts.
+//! - **HOTAS Check**: live readout of joysticks and throttles (X56 and other HID/DirectInput
+//!   devices), read-only for now.
 //!
 //! Default keys (all rebindable in VIper's Key Bindings tab):
 //! - **F10** (`menu`): open the Aircraft Tools menu
@@ -18,6 +22,8 @@
 extern crate alloc;
 
 mod flight;
+mod hangar;
+mod hotas;
 mod menu;
 mod weapons;
 
@@ -70,6 +76,8 @@ pub(crate) struct State {
     unnamed_list: Vec<VehicleModel>,
     slot_list: Vec<u32>,
     open_slot_items: Vec<VehicleCustomItem>,
+    // My Hangar
+    hangar: hangar::Hangar,
 }
 
 impl State {
@@ -94,6 +102,7 @@ impl State {
             unnamed_list: Vec::new(),
             slot_list: Vec::new(),
             open_slot_items: Vec::new(),
+            hangar: hangar::Hangar::new(),
         }
     }
 
@@ -107,6 +116,7 @@ impl State {
         self.silence_stall = s.get_bool(K_SILENCE_STALL).unwrap_or(true);
         self.climb_boost = ClimbBoost::from_i64(s.get_i64(K_BOOST).unwrap_or(0));
         self.auto_equip_all = s.get_bool(K_AUTO_EQUIP).unwrap_or(false);
+        self.hangar.load(g);
     }
 
     fn save(&self, g: &Game<'_>) {
@@ -119,6 +129,8 @@ impl State {
         let _ = s.set(K_SILENCE_STALL, self.silence_stall);
         let _ = s.set(K_BOOST, self.climb_boost as i64);
         let _ = s.set(K_AUTO_EQUIP, self.auto_equip_all);
+        let _ = s.set(hangar::K_ENABLED, self.hangar.enabled);
+        let _ = s.set(hangar::K_BLIPS, self.hangar.blips_on);
     }
 }
 
@@ -213,7 +225,7 @@ fn toggle_feature(
 
 fn register(m: &mut Mod) {
     m.author("VIper").description(
-        "Aircraft Tools: no flight ceiling, altitude HUD, and a weaponized aircraft spawner.",
+        "Aircraft Tools: no flight ceiling, altitude HUD, weaponized aircraft, owned aircraft and parking spots.",
     );
 
     let state = Rc::new(RefCell::new(State::new()));
@@ -223,12 +235,15 @@ fn register(m: &mut Mod) {
         migrate(g);
         s_start.borrow_mut().load(g);
         flight::sync_tasks(g, &s_start);
+        hangar::refresh_blips(g, &s_start);
+        hangar::sync_task(g, &s_start);
         viper::log!("aircraft-tools v{} ready", env!("CARGO_PKG_VERSION"));
         Ok(())
     });
 
     let s_unload = Rc::clone(&state);
     m.on_unload(move |g| {
+        hangar::shutdown(g, &s_unload);
         let tasks = {
             let mut st = s_unload.borrow_mut();
             flight::hide_hud(g, &mut st);

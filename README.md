@@ -7,6 +7,10 @@ Everything for flying in one menu (F10, rebindable):
   MSL / AGL / vertical-speed readout.
 - **Weaponized Aircraft** (Shift+F9 opens it directly): spawns military and other aircraft from the
   game's live vehicle catalog and installs their weapons and mods, by slot or all at once.
+- **My Hangar**: register aircraft as yours and save parking spots (airstrips, the airport,
+  helipads). Each owned aircraft waits on its spot, with its weapons and mods, across restarts.
+- **HOTAS Check**: a live readout of joysticks and throttles (X56 and other HID game
+  controllers). Read-only for now.
 
 Each section has its own on/off switch. The store id is still `remove-flight-ceiling`, so earlier
 installs upgrade in place; it also replaces the separate `weaponized-aircraft` mod.
