@@ -1,0 +1,27 @@
+[package]
+name = "viper-remove-flight-ceiling"
+description = "Removes GTA VI's aircraft flight ceiling with high-altitude lift & engine stall bypass, live MSL/AGL altitude HUD readout, and an F10 menu."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[lib]
+name = "viper_remove_flight_ceiling"
+crate-type = ["cdylib"]
+
+[dependencies]
+viper = { git = "https://github.com/viper-community/viper", rev = "e6ac0ebb77d3ea28f64c2e4d4a342ee9b237bac7" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+strip = true

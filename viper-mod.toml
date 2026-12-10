@@ -1,0 +1,7 @@
+# What the VIper marketplace needs to know about this mod. The version is the one in Cargo.toml.
+id = "remove-flight-ceiling"
+dll = "viper_remove_flight_ceiling.dll"
+name = "Remove Flight Ceiling"
+description = "Lifts the ~850m aircraft altitude ceiling so planes and helicopters can fly freely at any height, with engine stall/damage prevention, optional stall-warning muting, live MSL/AGL altitude HUD, and high-altitude lift boost. Press F10 (rebindable) to toggle."
+license = "GPL-3.0-or-later"
+abi = 2
