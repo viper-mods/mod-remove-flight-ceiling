@@ -14,7 +14,8 @@
 //!
 //! Default keys (all rebindable in VIper's Key Bindings tab):
 //! - **F10** (`menu`): open the Aircraft Tools menu
-//! - **Shift+F9** (`weapons_menu`): open the menu straight on the Weaponized Aircraft section
+//! - **Minus** (`weapons_menu`, the `-` key on the digit row): open the menu straight on the
+//!   Weaponized Aircraft section (Shift+F9 in 0.2.1-0.3.0)
 //! - `toggle_flight_ceiling`, `toggle_altitude_hud`: unbound by default
 
 #![no_std]
@@ -33,7 +34,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use viper::catalog::VehicleModel;
-use viper::{Chord, Game, Key, Mod, TaskId, Vehicle, VehicleCustomItem};
+use viper::{Game, Key, Mod, TaskId, Vehicle, VehicleCustomItem};
 
 use flight::ClimbBoost;
 
@@ -289,15 +290,18 @@ fn register(m: &mut Mod) {
     });
 
     // One menu. F10 (`menu`, the key `remove-flight-ceiling` always used) opens it at the top;
-    // Shift+F9 (`weapons_menu`; the old `weaponized-aircraft` menu key carries over to it) opens it on
-    // the weapons section. Not a bare F key: the launcher hands out F5-F12 as other mods' menus.
+    // Minus (`weapons_menu`; the old `weaponized-aircraft` menu key carries over to it) opens it on
+    // the weapons section. Not a bare F key (the launcher hands out F5-F12 as other mods' menus)
+    // and no Ctrl / Shift / Alt chord: Keyboard and Mouse Settings binds Shift to sprint, so the
+    // earlier Shift+F9 also sprinted. This mod never wrote that key into its settings file, so a
+    // key there is the player's (or carried over) and stays.
     m.menu(
         Key::F10,
         menu::ToolsMenu::new(Rc::clone(&state), menu::Root::Main),
     );
     m.named_menu(
         "weapons_menu",
-        Chord::new(Key::F9).shift(),
+        Key::Minus,
         menu::ToolsMenu::new(state, menu::Root::Weapons),
     );
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.1
+
+- Built on VIper framework 9d713180: menu text that is too long now shrinks, then ends in "…".
+- New default key for opening the menu straight on Weaponized Aircraft: **Minus** (the `-` key on
+  the digit row, was Shift+F9). Keyboard and Mouse Settings binds Shift to sprint, so Shift+F9
+  also sprinted. This mod never wrote that key into the settings file, so a key there (including
+  the menu key carried over from Weaponized Aircraft) is yours and stays.
+
 ## v0.3.0
 
 - New **My Hangar** section (requested by bobinson): own aircraft and give them parking spots.
