@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.4.0
+
+- **Removed: Weaponized Aircraft.** At the request of the player who asked for it, the whole
+  weapons part is gone because it didn't work: the Weaponized Aircraft menu page, its **Minus**
+  key (`weapons_menu`, now free), spawning military aircraft, and equipping or removing their
+  weapons and mods. It may come back later as a separate mod that works.
+- My Hangar no longer saves or restores weapons and mods on owned aircraft. Your owned aircraft
+  and parking spots are kept; any weapons saved with them by 0.3.x are ignored and cleared from
+  the settings file, along with the old Weaponized Aircraft settings.
+- Flight Ceiling & Altitude HUD, My Hangar and HOTAS Check are unchanged (VIper 8711262f).
+
 ## v0.3.2
 
 - **Fix: no more crash when the menu opens.** The previous release was built on a VIper menu change (text that shrinks to fit) that made the game crash with a "device removed" error whenever this mod's menu opened. The menu is back to the VIper 0.2.24 one; your keys and settings are kept (VIper 8711262f).

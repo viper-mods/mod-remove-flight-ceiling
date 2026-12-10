@@ -1,14 +1,15 @@
 //! My Hangar: owned aircraft and their parking spots.
 //!
-//! - Register the aircraft you're in (or the nearest one within 35 m) as owned. The list, each
-//!   aircraft's installed weapons and mods, and the parking spots are kept in the mod's store, so
-//!   they survive restarts.
+//! - Register the aircraft you're in (or the nearest one within 35 m) as owned. The list and the
+//!   parking spots are kept in the mod's store, so they survive restarts.
 //! - A parking spot is a place you record yourself (sitting in the aircraft where you want it to
 //!   wait, at an airstrip, the airport, a helipad...), with a name you choose. One aircraft per
 //!   spot.
 //! - An owned aircraft that has a spot waits there: when you come within ~150 m of the spot and the
-//!   aircraft isn't already out in the world, it is spawned on the spot (with its saved loadout).
+//!   aircraft isn't already out in the world, it is spawned on the spot.
 //!   "Send to Its Spot" in the menu puts it back there.
+//! - 0.3.x also saved each aircraft's weapons and mods (the removed Weaponized Aircraft section)
+//!   and put them back on spawn. 0.4.0 ignores that field and rewrites such entries without it.
 
 use alloc::format;
 use alloc::rc::Rc;
@@ -18,7 +19,7 @@ use core::cell::RefCell;
 
 use viper::{Blip, BlipType, Error, Flow, Game, Model, ScriptHandle, Vec3, Vehicle};
 
-use crate::{current_vehicle, weapons, State};
+use crate::{current_vehicle, with_target_vehicle, State};
 
 pub const K_ENABLED: &str = "hangar.enabled";
 pub const K_BLIPS: &str = "hangar.blips";
@@ -34,8 +35,6 @@ const SPAWN_RADIUS_M: f32 = 150.0;
 const LEAVE_RADIUS_M: f32 = 300.0;
 /// A vehicle this close to a spot counts as standing on it.
 const ON_SPOT_M: f32 = 8.0;
-/// How long after a spawn the saved loadout is put back on.
-const LOADOUT_DELAY_MS: u64 = 1500;
 /// Most owned aircraft and spots kept.
 pub const MAX_OWNED: usize = 40;
 pub const MAX_SPOTS: usize = 60;
@@ -47,8 +46,6 @@ pub struct Owned {
     pub model: u64,
     pub label: String,
     pub spot: Option<u32>,
-    /// Installed custom items (weapons, mods), put back when it is spawned.
-    pub items: Vec<u32>,
 }
 
 /// A parking spot.
@@ -79,14 +76,16 @@ pub struct Hangar {
 // Store format (pure, unit tested)
 // ---------------------------------------------------------------------------
 
-/// `model;spot;items;label`: model in hex, spot id or `-`, items as comma-separated hex. The
-/// label goes last so it may contain anything.
+/// `model;spot;;label`: model in hex, spot id or `-`. The third field held the saved weapons
+/// and mods (0.3.x); it is written empty, so 0.3.x reads these entries too. The label goes last so
+/// it may contain anything.
 pub fn encode_owned(o: &Owned) -> String {
     let spot = o.spot.map(|s| format!("{s}")).unwrap_or_else(|| String::from("-"));
-    let items: Vec<String> = o.items.iter().map(|i| format!("{i:x}")).collect();
-    format!("{:x};{spot};{};{}", o.model, items.join(","), o.label)
+    format!("{:x};{spot};;{}", o.model, o.label)
 }
 
+/// Reads an entry. Whatever the old loadout field holds (weapon hashes, or anything else) is
+/// ignored.
 pub fn decode_owned(id: u32, s: &str) -> Option<Owned> {
     let mut it = s.splitn(4, ';');
     let model = u64::from_str_radix(it.next()?, 16).ok()?;
@@ -94,14 +93,9 @@ pub fn decode_owned(id: u32, s: &str) -> Option<Owned> {
         "-" => None,
         v => Some(v.parse().ok()?),
     };
-    let items = it
-        .next()?
-        .split(',')
-        .filter(|x| !x.is_empty())
-        .map(|x| u32::from_str_radix(x, 16).ok())
-        .collect::<Option<Vec<u32>>>()?;
+    let _old_loadout = it.next()?;
     let label = String::from(it.next()?);
-    Some(Owned { id, model, label, spot, items })
+    Some(Owned { id, model, label, spot })
 }
 
 /// `x;y;z;heading;name`.
@@ -129,12 +123,23 @@ impl Hangar {
         self.next_id = s.get_i64(K_NEXT_ID).map(|v| v.max(1) as u32).unwrap_or(1);
         self.owned.clear();
         self.spots.clear();
+        let mut dropped_loadouts = 0usize;
         for (k, v) in s.with_prefix(P_OWNED) {
             let id = k.parse::<u32>().ok();
             match id.and_then(|id| decode_owned(id, &v)) {
-                Some(o) => self.owned.push(o),
+                Some(o) => {
+                    // A 0.3.x entry with a saved loadout: write it back without one.
+                    if encode_owned(&o) != v {
+                        Self::save_owned(g, &o);
+                        dropped_loadouts += 1;
+                    }
+                    self.owned.push(o);
+                }
                 None => viper::log!("aircraft-tools: skipped a bad hangar entry {k}"),
             }
+        }
+        if dropped_loadouts > 0 {
+            viper::log!("aircraft-tools: dropped the saved weapons of {dropped_loadouts} aircraft");
         }
         for (k, v) in s.with_prefix(P_SPOT) {
             let id = k.parse::<u32>().ok();
@@ -215,12 +220,6 @@ impl Hangar {
 // Actions
 // ---------------------------------------------------------------------------
 
-fn installed_items(v: &Vehicle<'_>) -> Vec<u32> {
-    v.custom_items()
-        .map(|items| items.iter().filter(|i| i.installed).map(|i| i.hash).collect())
-        .unwrap_or_default()
-}
-
 fn model_label(g: &Game<'_>, model: u64) -> String {
     g.vehicle_models()
         .into_iter()
@@ -231,11 +230,8 @@ fn model_label(g: &Game<'_>, model: u64) -> String {
 
 /// Registers the aircraft you're in (or the nearest within 35 m) as owned. Returns its id.
 pub fn register_target(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Option<u32> {
-    let found = weapons::with_target_vehicle(g, |v| {
-        Some((v.handle().ok()?, v.model().ok()?.hash(), installed_items(v)))
-    })
-    .flatten();
-    let Some((h, model, items)) = found else {
+    let found = with_target_vehicle(g, |v| Some((v.handle().ok()?, v.model().ok()?.hash()))).flatten();
+    let Some((h, model)) = found else {
         let _ = g.notify("Get in an aircraft or stand within 35 m of one first");
         return None;
     };
@@ -252,7 +248,7 @@ pub fn register_target(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Option<u32> 
         return None;
     }
     let id = hg.take_id(g);
-    let o = Owned { id, model, label: model_label(g, model), spot: None, items };
+    let o = Owned { id, model, label: model_label(g, model), spot: None };
     Hangar::save_owned(g, &o);
     let _ = g.notify(&format!("Registered {} as yours. Park it to give it a spot.", o.label));
     viper::log!("aircraft-tools: registered {} (#{id}, model {model:#x})", o.label);
@@ -265,11 +261,11 @@ pub fn register_target(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Option<u32> 
 /// the spot's name. Registers the aircraft first if it isn't owned yet. Returns whether it asked
 /// for the name (the caller closes its menu so the prompt can show).
 pub fn park_here(g: &Game<'_>, state: &Rc<RefCell<State>>) -> bool {
-    let target = weapons::with_target_vehicle(g, |v| {
-        Some((v.handle().ok()?, v.position().ok()?, v.heading().ok()?, installed_items(v)))
+    let target = with_target_vehicle(g, |v| {
+        Some((v.handle().ok()?, v.position().ok()?, v.heading().ok()?))
     })
     .flatten();
-    let Some((h, at, heading, items)) = target else {
+    let Some((h, at, heading)) = target else {
         let _ = g.notify("Get in an aircraft or stand within 35 m of one first");
         return false;
     };
@@ -298,7 +294,6 @@ pub fn park_here(g: &Game<'_>, state: &Rc<RefCell<State>>) -> bool {
             hg.spots.push(spot);
             let Some(o) = hg.owned.iter_mut().find(|o| o.id == id) else { return Ok(()) };
             o.spot = Some(sid);
-            o.items = items;
             let o = o.clone();
             Hangar::save_owned(g, &o);
             o.label
@@ -588,18 +583,6 @@ fn spawn_on_spot(g: &Game<'_>, state: &Rc<RefCell<State>>, o: &Owned, spot: &Spo
             let Ok(h) = v.handle() else { return };
             state.borrow_mut().hangar.set_live(o.id, h);
             viper::log!("aircraft-tools: {} waits at {}", o.label, spot.name);
-            if !o.items.is_empty() {
-                let items = o.items.clone();
-                g.after(LOADOUT_DELAY_MS, move |g| {
-                    if let Some(v) = g.vehicle_from_handle(h) {
-                        let have = installed_items(&v);
-                        for it in items.iter().filter(|i| !have.contains(i)) {
-                            let _ = v.add_custom_item(*it);
-                        }
-                    }
-                    Ok(())
-                });
-            }
         }
         // The model is still streaming in: the next tick tries again.
         Err(Error::ModelStreaming) => {}
@@ -621,7 +604,6 @@ pub fn shutdown(g: &Game<'_>, state: &Rc<RefCell<State>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
 
     #[test]
     fn owned_round_trips() {
@@ -630,13 +612,22 @@ mod tests {
             model: 0x1234_5678_9abc_def0,
             label: String::from("Sea Sparrow; Mk II"),
             spot: Some(3),
-            items: vec![0xdead_beef, 0x10],
         };
         assert_eq!(decode_owned(7, &encode_owned(&o)), Some(o.clone()));
-        let none = Owned { spot: None, items: vec![], ..o };
+        let none = Owned { spot: None, ..o };
         assert_eq!(decode_owned(7, &encode_owned(&none)), Some(none));
         assert_eq!(decode_owned(1, "zz;-;;x"), None);
         assert_eq!(decode_owned(1, "10;-;"), None);
+    }
+
+    #[test]
+    fn old_loadouts_are_ignored() {
+        // A 0.3.x entry with saved weapons, and one whose loadout field is garbage.
+        let want = Owned { id: 4, model: 0xabc, label: String::from("Buzzard; Attack"), spot: Some(2) };
+        assert_eq!(decode_owned(4, "abc;2;deadbeef,10;Buzzard; Attack"), Some(want.clone()));
+        assert_eq!(decode_owned(4, "abc;2;not hex!;Buzzard; Attack"), Some(want.clone()));
+        // Rewritten without a loadout, in the layout 0.3.x reads as "no items".
+        assert_eq!(encode_owned(&want), "abc;2;;Buzzard; Attack");
     }
 
     #[test]
