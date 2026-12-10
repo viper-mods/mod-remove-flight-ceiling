@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.2
+
+- Menu titles fit on screen again: the top page is "Aircraft Tools" (it showed "Aircraft Tools
+  (7m M..."), and the live altitude moved to the Flight Ceiling & Altitude HUD row and the
+  Climb +500m row. Long page titles are shorter (Ceiling & HUD, Military Aircraft, Mission
+  Variants, Weapons & Mods), and a long aircraft name on the Mods page is shortened.
+
 ## v0.2.1
 
 - New default key for opening the menu on Weaponized Aircraft: Shift+F9 (was F9), so it no

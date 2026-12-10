@@ -1,7 +1,7 @@
 [package]
 name = "viper-remove-flight-ceiling"
 description = "Aircraft Tools: no flight ceiling, altitude HUD, and a weaponized aircraft spawner in one menu."
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false

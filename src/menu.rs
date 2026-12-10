@@ -69,11 +69,13 @@ impl ToolsMenu {
     }
 
     fn build_main(&self, g: &Game<'_>) -> Page {
+        // Page titles show about 20 characters: live values go in a row's detail instead.
         Page::new(
             PAGE_MAIN,
-            format!("Aircraft Tools ({})", altitude_hint(g)),
+            "Aircraft Tools",
             vec![
                 Row::submenu("Flight Ceiling & Altitude HUD")
+                    .detail(altitude_hint(g))
                     .description("No ~850m ceiling, no stalls, altitude readout, lift boost"),
                 Row::submenu("Weaponized Aircraft")
                     .description("Spawn military aircraft and equip their weapons and mods"),
@@ -101,13 +103,13 @@ impl ToolsMenu {
                     .detail(st.climb_boost.label())
                     .description("Cycles climb thrust compensation above 700m (Normal 1x / Fast 2x / Stratosphere 3x)"),
                 Row::action("Climb +500m (Quick Boost)")
-                    .detail("+500m")
+                    .detail(format!("now {}", altitude_hint(g)))
                     .description("Instantly lifts your current aircraft +500m higher to fly past 850m"),
             ]);
         }
         Page::new(
             PAGE_FLIGHT,
-            format!("Flight Ceiling & HUD ({})", altitude_hint(g)),
+            "Ceiling & HUD",
             rows,
         )
     }
@@ -164,7 +166,7 @@ impl ToolsMenu {
         let Some((vname, items)) = weapons::target_items(g) else {
             return Page::new(
                 PAGE_CUSTOM,
-                "Aircraft Weapons & Mods",
+                "Weapons & Mods",
                 vec![Row::action(
                     "Get in or stand within 35m of an aircraft first",
                 )],
@@ -195,7 +197,7 @@ impl ToolsMenu {
         }
         st.slot_list = slots;
 
-        Page::new(PAGE_CUSTOM, format!("Mods: {vname}"), rows)
+        Page::new(PAGE_CUSTOM, short_title("Mods: ", &vname), rows)
     }
 
     fn build_slot_page(&self, g: &Game<'_>, slot: u32) -> Page {
@@ -330,7 +332,7 @@ impl ToolsMenu {
                 let list = self.state.borrow().priority_list.clone();
                 menu.push(self.build_vehicle_page(
                     PAGE_PRIORITY,
-                    "Priority Military Aircraft",
+                    "Military Aircraft",
                     &list,
                 ));
             }
@@ -343,7 +345,7 @@ impl ToolsMenu {
                 let list = self.state.borrow().unnamed_list.clone();
                 menu.push(self.build_vehicle_page(
                     PAGE_UNNAMED,
-                    "Unnamed / Mission Variants",
+                    "Mission Variants",
                     &list,
                 ));
             }
@@ -423,6 +425,19 @@ impl ToolsMenu {
         f(&mut st);
         st.save(g);
     }
+}
+
+/// Characters of a page title that fit on screen.
+const TITLE_CHARS: usize = 19;
+
+/// `prefix` + `name`, with `name` shortened (and an ellipsis) so the whole fits in a title.
+fn short_title(prefix: &str, name: &str) -> String {
+    let room = TITLE_CHARS.saturating_sub(prefix.chars().count());
+    if name.chars().count() <= room {
+        return format!("{prefix}{name}");
+    }
+    let cut: String = name.chars().take(room.saturating_sub(1)).collect();
+    format!("{prefix}{}\u{2026}", cut.trim_end())
 }
 
 fn altitude_hint(g: &Game<'_>) -> String {
