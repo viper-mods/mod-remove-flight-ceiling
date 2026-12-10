@@ -11,10 +11,16 @@
 //! says so plainly when winmm lists a device but maps no axes or buttons on it (bobinson's X56:
 //! both halves came back with 0 axes, 0 buttons and all-zero positions, while the DualSense read
 //! fine). Such a device needs the HID path, the next step.
+//!
+//! 0.4.3: that HID path is [`crate::hid`]. The HOTAS page shows each device through winmm when
+//! winmm reads it and through HID otherwise, and Log Devices also writes every HID game
+//! controller's full caps.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+
+use crate::hid;
 
 /// One device's reading.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -404,7 +410,50 @@ pub fn log_devices() -> usize {
         let v: Vec<String> = silent.iter().map(|(i, e)| format!("#{i}:{e}")).collect();
         viper::log!("  slots without a device (slot:error): {}", v.join(" "));
     }
-    all.len()
+    all.len() + log_hid()
+}
+
+/// Opens every HID game controller again (read-only, shared), reads what they sent and logs their
+/// full caps and current values. Returns how many there are.
+fn log_hid() -> usize {
+    if !hid::available() {
+        viper::log!("  HID: hid.dll/setupapi.dll not available");
+        return 0;
+    }
+    let n = hid::open();
+    let devs = hid::poll();
+    viper::log!("  HID: {n} game controller(s) (joystick, gamepad, multi-axis)");
+    for (i, d) in devs.iter().enumerate() {
+        viper::log!(
+            "  HID #{i} '{}' maker '{}' vid={:04x} pid={:04x} version={:04x} read: {}{}",
+            d.name,
+            d.maker,
+            d.vid,
+            d.pid,
+            d.version,
+            d.mode.name(),
+            if d.note.is_empty() { String::new() } else { format!(" ({})", d.note) }
+        );
+        for line in hid::caps_lines(&d.caps) {
+            viper::log!("     {line}");
+        }
+        let s = &d.state;
+        viper::log!(
+            "     now: reports {} axes [{}] hats [{}] buttons {:?}{}",
+            s.reports,
+            hid::axes_line(&s.axes),
+            hid::hats_line(&s.hats),
+            s.pressed(),
+            match s.last_error {
+                Some(e) => format!(" last HidP error {e:08x}"),
+                None => String::new(),
+            }
+        );
+        if !d.last_report.is_empty() {
+            viper::log!("     last report: {}", hid::hex(&d.last_report));
+        }
+    }
+    devs.len()
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use core::cell::RefCell;
 use viper::menu::{Event, Input, Menu, MenuHandler, Page, Row};
 use viper::{Game, Result};
 
-use crate::{current_vehicle, flight, hangar, hotas, with_target_vehicle, State};
+use crate::{current_vehicle, flight, hangar, hid, hotas, with_target_vehicle, State};
 
 const PAGE_MAIN: u32 = 0;
 const PAGE_FLIGHT: u32 = 1;
@@ -264,54 +264,132 @@ impl ToolsMenu {
 
     fn hotas_rows() -> Vec<Row> {
         let mut rows = vec![Row::action("Log Devices to viper.log")
-            .description("Writes each device's name, ids, axes and buttons to viper.log")];
-        if !hotas::available() {
+            .description("Writes each device's name, ids, axes, buttons and full HID caps to viper.log")];
+        let winmm_ok = hotas::available();
+        let winmm = if winmm_ok { hotas::read_all() } else { Vec::new() };
+        let devs = hid::poll();
+        if !winmm_ok && !hid::available() {
             rows.push(Row::action("Joystick API unavailable"));
             return rows;
         }
-        let all = hotas::read_all();
-        if all.is_empty() {
+        let wk: Vec<(u16, u16, bool)> =
+            winmm.iter().map(|r| (r.vid_pid.0, r.vid_pid.1, !hotas::unmapped(r))).collect();
+        let hk: Vec<(u16, u16)> = devs.iter().map(|d| (d.vid, d.pid)).collect();
+        let picks = hid::choose(&wk, &hk);
+        if picks.is_empty() {
             rows.push(Row::action("No joystick found").description(
                 "Plug in the stick and throttle; Windows must list them in Game Controllers",
             ));
         }
-        for r in &all {
-            let n = r.axis_count.min(6) as usize;
-            let pick = |from: usize| -> String {
-                (from..(from + 3).min(n))
-                    .map(|k| format!("{:+}", r.axes[k]))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
-            let pressed = hotas::pressed_buttons(r.buttons);
+        for p in picks {
+            match p {
+                hid::Pick::Winmm(i) => Self::winmm_rows(&mut rows, &winmm[i]),
+                hid::Pick::Hid(k) => Self::hid_rows(&mut rows, &devs[k]),
+                hid::Pick::Unreadable(i) => {
+                    let r = &winmm[i];
+                    rows.push(Row::action(short(&r.name, 26)).detail("winmm").description(format!(
+                        "Device {} ({:04x}:{:04x})",
+                        r.index + 1,
+                        r.vid_pid.0,
+                        r.vid_pid.1
+                    )));
+                    rows.push(Row::action("  Not readable yet").detail("0 axes").description(
+                        "Windows' old joystick API lists this device but reads nothing from it, and no HID game controller matches it. Use Log Devices and send viper.log",
+                    ));
+                }
+            }
+        }
+        rows
+    }
+
+    /// A device read through winmm: its axes (3 per row), buttons and hat.
+    fn winmm_rows(rows: &mut Vec<Row>, r: &hotas::Reading) {
+        let n = r.axis_count.min(6) as usize;
+        let pick = |from: usize| -> String {
+            (from..(from + 3).min(n))
+                .map(|k| format!("{:+}", r.axes[k]))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let pressed = hotas::pressed_buttons(r.buttons);
+        let buttons = if pressed.is_empty() {
+            String::from("none")
+        } else {
+            pressed.iter().map(|b| format!("{b}")).collect::<Vec<_>>().join(" ")
+        };
+        rows.push(Row::action(short(&r.name, 26)).detail("winmm").description(format!(
+            "Device {} ({:04x}:{:04x}), {n} axes, read through winmm",
+            r.index + 1,
+            r.vid_pid.0,
+            r.vid_pid.1
+        )));
+        rows.push(Row::action("  Axes X Y Z").detail(pick(0)));
+        if n > 3 {
+            rows.push(Row::action("  Axes R U V").detail(pick(3)));
+        }
+        rows.push(Row::action("  Buttons").detail(short(&buttons, 12)).description(match r.pov {
+            Some(p) => format!("Hat at {} degrees", p / 100),
+            None => String::from("Hat centred"),
+        }));
+    }
+
+    /// A device read through HID: every axis (3 per row, by name), hats and buttons.
+    fn hid_rows(rows: &mut Vec<Row>, d: &hid::Device) {
+        let s = &d.state;
+        rows.push(Row::action(short(&d.label(), 26)).detail("HID").description(format!(
+            "{} {:04x}:{:04x}, {} axes, {} buttons, {} hat(s), read through HID ({})",
+            hid::collection_name(d.caps.usage_page, d.caps.usage),
+            d.vid,
+            d.pid,
+            s.axes.len(),
+            s.button_count(),
+            s.hats.len(),
+            d.mode.name()
+        )));
+        match d.mode {
+            hid::ReadMode::CapsOnly | hid::ReadMode::Gone => {
+                rows.push(Row::action("  Not readable").detail(d.mode.name()).description(format!(
+                    "{}. Use Log Devices and send viper.log",
+                    d.note
+                )));
+                return;
+            }
+            _ => {}
+        }
+        if s.reports == 0 {
+            rows.push(Row::action("  Waiting for input").description("Move a control on this device"));
+        }
+        for chunk in s.axes.chunks(3) {
+            let names: Vec<String> = chunk.iter().map(|a| a.name()).collect();
+            let vals: Vec<String> = chunk.iter().map(hid::axis_value).collect();
+            let ranges: Vec<String> =
+                chunk.iter().map(|a| format!("{} {}..{}", a.name(), a.min, a.max)).collect();
+            rows.push(
+                Row::action(short(&format!("  {}", names.join(" ")), 26))
+                    .detail(vals.join(" "))
+                    .description(format!("Ranges: {}", ranges.join(", "))),
+            );
+        }
+        for (i, h) in s.hats.iter().enumerate() {
+            let label = if s.hats.len() > 1 { format!("  Hat {}", i + 1) } else { String::from("  Hat") };
+            rows.push(Row::action(label).detail(match h.degrees {
+                Some(deg) => format!("{deg} deg"),
+                None => String::from("centred"),
+            }));
+        }
+        if s.button_count() > 0 {
+            let pressed = s.pressed();
             let buttons = if pressed.is_empty() {
                 String::from("none")
             } else {
                 pressed.iter().map(|b| format!("{b}")).collect::<Vec<_>>().join(" ")
             };
             rows.push(
-                Row::action(short(&r.name, 26))
-                    .detail(format!("{n} axes"))
-                    .description(format!("Device {} ({:04x}:{:04x})", r.index + 1, r.vid_pid.0, r.vid_pid.1)),
+                Row::action("  Buttons")
+                    .detail(short(&buttons, 12))
+                    .description(format!("{} buttons; pressed: {buttons}", s.button_count())),
             );
-            if hotas::unmapped(r) {
-                rows.push(Row::action("  Not readable yet").detail("0 axes").description(
-                    "Windows' old joystick API lists this device but reads nothing from it. Use Log Devices and send viper.log",
-                ));
-                continue;
-            }
-            rows.push(Row::action("  Axes X Y Z").detail(pick(0)));
-            if n > 3 {
-                rows.push(Row::action("  Axes R U V").detail(pick(3)));
-            }
-            rows.push(Row::action("  Buttons").detail(short(&buttons, 12)).description(
-                match r.pov {
-                    Some(p) => format!("Hat at {} degrees", p / 100),
-                    None => String::from("Hat centred"),
-                },
-            ));
         }
-        rows
     }
 
     fn hangar_event(&mut self, g: &Game<'_>, menu: &mut Menu, row: usize, on: Option<bool>) {
@@ -595,8 +673,14 @@ impl MenuHandler for ToolsMenu {
         Ok(())
     }
 
+    fn closed(&mut self, _: &Game<'_>) {
+        hid::close();
+    }
+
     fn tick(&mut self, g: &Game<'_>, menu: &mut Menu) {
         if menu.page().map(|p| p.id) != Some(PAGE_HOTAS) {
+            // Left the HOTAS page: release the HID devices (no-op when none are open).
+            hid::close();
             return;
         }
         let now = g.now_ms();

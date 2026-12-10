@@ -7,7 +7,7 @@
 //! - **My Hangar**: register aircraft as yours, record parking spots (at airstrips, the airport,
 //!   helipads) and have each owned aircraft wait on its spot, across restarts.
 //! - **HOTAS Check**: live readout of joysticks and throttles (X56 and other HID/DirectInput
-//!   devices), read-only for now.
+//!   devices) through winmm or straight from HID ([`hid`]), read-only for now.
 //!
 //! Default keys (all rebindable in VIper's Key Bindings tab):
 //! - **F10** (`menu`): open the Aircraft Tools menu
@@ -22,6 +22,7 @@ extern crate alloc;
 
 mod flight;
 mod hangar;
+mod hid;
 mod hotas;
 mod menu;
 
@@ -216,6 +217,7 @@ fn register(m: &mut Mod) {
             g.cancel(id);
         }
         flight::restore_stall_warning(g);
+        hid::close();
         Ok(())
     });
 

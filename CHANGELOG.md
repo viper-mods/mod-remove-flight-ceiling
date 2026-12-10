@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.4.3
+
+- **HOTAS Check reads HID devices directly.** Sticks and throttles that Windows' old joystick API
+  lists but reads nothing from (the Logitech X56 showed "Not readable yet" in 0.4.2) are now read
+  straight from HID: every axis by name (X, Y, Z, Rx, Ry, Rz, Slider, Dial, Wheel, Rudder,
+  Throttle) with its range, every button and every hat, live, with the stick and the throttle as
+  separate devices. Each device on the page says whether it is read through "winmm" or "HID";
+  winmm stays for devices it reads fine (a DualSense, for example), and HID game controllers
+  winmm doesn't list at all are shown too.
+- **Log Devices** also writes each HID game controller's full capabilities (collection, report
+  sizes and ids, every value cap with its bits and ranges, every button range), its current
+  values and its last input report, for bug reports.
+- Read-only and shared: devices are opened so other apps and the game keep reading them; nothing
+  is written to them and no feature or output report is sent. They are released when you leave
+  the HOTAS page, close the menu or unload the mod.
+- The stick still doesn't fly the aircraft: mapping axes to the flight controls is the next step.
+- VIper framework aa18256e (unchanged).
+
 ## v0.4.2
 
 - **My Hangar: your aircraft comes back as yours.** An owned aircraft spawned on its spot is now

@@ -2,6 +2,6 @@
 id = "remove-flight-ceiling"
 dll = "viper_remove_flight_ceiling.dll"
 name = "Aircraft Tools"
-description = "Everything for flying in one menu (F10). Flight Ceiling & Altitude HUD: fly past the ~850m ceiling without stalls or engine damage, mute stall alarms, boost climb, and see a live MSL/AGL/vertical-speed readout. My Hangar: register aircraft as yours, save parking spots at airstrips, the airport or helipads, and find each owned aircraft waiting on its spot after a restart; send it back to its spot or mark it on the map from the menu. HOTAS Check: live readout of joysticks and throttles such as the Logitech X56. Each part has its own on/off switch."
+description = "Everything for flying in one menu (F10). Flight Ceiling & Altitude HUD: fly past the ~850m ceiling without stalls or engine damage, mute stall alarms, boost climb, and see a live MSL/AGL/vertical-speed readout. My Hangar: register aircraft as yours, save parking spots at airstrips, the airport or helipads, and find each owned aircraft waiting on its spot after a restart; send it back to its spot or mark it on the map from the menu. HOTAS Check: live readout of every axis, button and hat of joysticks, throttles and gamepads such as the Logitech X56 (read straight from HID when Windows' joystick API reads nothing), read-only. Each part has its own on/off switch."
 license = "GPL-3.0-or-later"
 abi = 2
