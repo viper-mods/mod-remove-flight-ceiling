@@ -5,7 +5,7 @@ Everything for flying in one menu (F10, rebindable):
 - **Flight Ceiling & Altitude HUD**: lifts the ~850 m aircraft ceiling, keeps the engine from
   stalling or taking damage up high, optionally mutes stall alarms, boosts climb, and shows a live
   MSL / AGL / vertical-speed readout.
-- **Weaponized Aircraft** (F9 opens it directly): spawns military and other aircraft from the
+- **Weaponized Aircraft** (Shift+F9 opens it directly): spawns military and other aircraft from the
   game's live vehicle catalog and installs their weapons and mods, by slot or all at once.
 
 Each section has its own on/off switch. The store id is still `remove-flight-ceiling`, so earlier

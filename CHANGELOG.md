@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.1
+
+- New default key for opening the menu on Weaponized Aircraft: Shift+F9 (was F9), so it no
+  longer shares a key with another store mod or with the F5-F12 keys the launcher gives mods'
+  menus. A key you set yourself (`weapons_menu`, including the menu key carried over from
+  Weaponized Aircrafts) is kept.
+
 ## v0.2.0
 
 Remove Flight Ceiling is now **Aircraft Tools**: it absorbs the Weaponized Aircrafts mod
