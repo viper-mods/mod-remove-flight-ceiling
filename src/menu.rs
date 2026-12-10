@@ -294,6 +294,12 @@ impl ToolsMenu {
                     .detail(format!("{n} axes"))
                     .description(format!("Device {} ({:04x}:{:04x})", r.index + 1, r.vid_pid.0, r.vid_pid.1)),
             );
+            if hotas::unmapped(r) {
+                rows.push(Row::action("  Not readable yet").detail("0 axes").description(
+                    "Windows' old joystick API lists this device but reads nothing from it. Use Log Devices and send viper.log",
+                ));
+                continue;
+            }
             rows.push(Row::action("  Axes X Y Z").detail(pick(0)));
             if n > 3 {
                 rows.push(Row::action("  Axes R U V").detail(pick(3)));

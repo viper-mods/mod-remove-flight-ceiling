@@ -5,6 +5,12 @@
 //!
 //! winmm reports up to 6 axes (X, Y, Z, R, U, V) and 32 buttons per device; the X56 stick and
 //! throttle show up as two devices.
+//!
+//! 0.4.2: the check refreshes winmm's device table first (`joyConfigChanged`), logs every slot
+//! (with the error of each one that doesn't answer) and each device's full capabilities, and
+//! says so plainly when winmm lists a device but maps no axes or buttons on it (bobinson's X56:
+//! both halves came back with 0 axes, 0 buttons and all-zero positions, while the DualSense read
+//! fine). Such a device needs the HID path, the next step.
 
 use alloc::format;
 use alloc::string::String;
@@ -22,6 +28,69 @@ pub struct Reading {
     pub buttons: u32,
     /// POV hat in hundredths of a degree, `None` when centred.
     pub pov: Option<u32>,
+    /// What winmm says the device has (`joyGetDevCapsW`).
+    pub caps: Caps,
+}
+
+/// A device's capabilities as winmm reports them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Caps {
+    pub num_axes: u32,
+    pub max_axes: u32,
+    pub num_buttons: u32,
+    pub max_buttons: u32,
+    /// `JOYCAPS_*` bits (HASZ, HASR, HASU, HASV, HASPOV, POV4DIR, POVCTS).
+    pub flags: u32,
+    /// (min, max) of X, Y, Z, R, U, V.
+    pub ranges: [(u32, u32); 6],
+    pub reg_key: String,
+    pub oem: String,
+}
+
+const JOYCAPS_FLAGS: [(u32, &str); 7] = [
+    (0x01, "Z"),
+    (0x02, "R"),
+    (0x04, "U"),
+    (0x08, "V"),
+    (0x10, "POV"),
+    (0x20, "POV4DIR"),
+    (0x40, "POVCTS"),
+];
+
+/// The `JOYCAPS_*` bits by name, e.g. `Z R POV POVCTS` (`-` for none).
+pub fn caps_flags_line(flags: u32) -> String {
+    let v: Vec<&str> = JOYCAPS_FLAGS.iter().filter(|(b, _)| flags & b != 0).map(|(_, n)| *n).collect();
+    if v.is_empty() {
+        String::from("-")
+    } else {
+        v.join(" ")
+    }
+}
+
+/// Whether winmm lists the device but maps nothing on it (no axes and no buttons): its positions
+/// are meaningless zeros.
+pub fn unmapped(r: &Reading) -> bool {
+    r.axis_count == 0 && r.caps.num_buttons == 0
+}
+
+/// One line with everything winmm says about a device (for bug reports).
+pub fn caps_line(c: &Caps) -> String {
+    let ranges: Vec<String> = AXIS_NAMES
+        .iter()
+        .zip(c.ranges.iter())
+        .map(|(a, (lo, hi))| format!("{a}{lo}..{hi}"))
+        .collect();
+    format!(
+        "axes {}/{} buttons {}/{} caps [{}] ranges [{}] regkey '{}' oem '{}'",
+        c.num_axes,
+        c.max_axes,
+        c.num_buttons,
+        c.max_buttons,
+        caps_flags_line(c.flags),
+        ranges.join(" "),
+        c.reg_key,
+        c.oem
+    )
 }
 
 pub const AXIS_NAMES: [&str; 6] = ["X", "Y", "Z", "R", "U", "V"];
@@ -43,7 +112,10 @@ pub fn pressed_buttons(mask: u32) -> Vec<u32> {
 
 /// A short line for a device's axes, e.g. `X+12 Y-3 Z100`.
 pub fn axes_line(r: &Reading) -> String {
-    let n = (r.axis_count as usize).clamp(1, 6);
+    let n = (r.axis_count as usize).min(6);
+    if n == 0 {
+        return String::from("none");
+    }
     let parts: Vec<String> = AXIS_NAMES[..n]
         .iter()
         .zip(r.axes.iter())
@@ -114,10 +186,13 @@ mod imp {
     type GetPosEx = unsafe extern "system" fn(u32, *mut JoyInfoEx) -> u32;
     type GetDevCaps = unsafe extern "system" fn(usize, *mut JoyCapsW, u32) -> u32;
     type LoadLibraryW = unsafe extern "system" fn(*const u16) -> *const u8;
+    type ConfigChanged = unsafe extern "system" fn(u32) -> u32;
 
     // 0 = not tried, 1 = ready, 2 = unavailable.
     static STATE: AtomicU8 = AtomicU8::new(0);
     static FNS: [AtomicUsize; 3] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+    /// `joyConfigChanged` (optional).
+    static CONFIG_CHANGED: AtomicUsize = AtomicUsize::new(0);
 
     unsafe fn winmm() -> Option<*const u8> {
         if let Some(b) = find_module("winmm.dll") {
@@ -149,7 +224,10 @@ mod imp {
                     for (slot, p) in FNS.iter().zip(f) {
                         slot.store(p, Ordering::Relaxed);
                     }
+                    let cc = unsafe { winmm().and_then(|b| find_export(b, "joyConfigChanged")) };
+                    CONFIG_CHANGED.store(cc.map_or(0, |p| p as usize), Ordering::Relaxed);
                     STATE.store(1, Ordering::Release);
+                    refresh();
                 }
                 None => {
                     viper::log!("aircraft-tools: winmm joystick API not available");
@@ -174,6 +252,42 @@ mod imp {
         fns().is_some()
     }
 
+    /// Asks winmm to read the joystick configuration again (devices plugged in or remapped since
+    /// it loaded). Returns whether it could.
+    pub fn refresh() -> bool {
+        let p = CONFIG_CHANGED.load(Ordering::Relaxed);
+        if p == 0 {
+            return false;
+        }
+        // SAFETY: winmm's joyConfigChanged(DWORD) -> MMRESULT.
+        let f = unsafe { core::mem::transmute::<usize, ConfigChanged>(p) };
+        unsafe { f(0) == JOYERR_NOERROR }
+    }
+
+    /// The winmm slots that didn't answer: (slot, error code). 165 = JOYERR_UNPLUGGED,
+    /// 160/165/167 are the usual "nothing there" codes.
+    pub fn silent_slots() -> Vec<(u32, u32)> {
+        let Some((num, pos, _)) = fns() else { return Vec::new() };
+        let n = unsafe { num() }.min(16);
+        (0..n)
+            .filter_map(|i| {
+                let mut info = JoyInfoEx {
+                    size: core::mem::size_of::<JoyInfoEx>() as u32,
+                    flags: JOY_RETURNALL,
+                    ..Default::default()
+                };
+                // SAFETY: `info` is a valid JOYINFOEX with its size set.
+                let e = unsafe { pos(i, &mut info) };
+                (e != JOYERR_NOERROR).then_some((i, e))
+            })
+            .collect()
+    }
+
+    fn wide(w: &[u16]) -> String {
+        let end = w.iter().position(|&c| c == 0).unwrap_or(w.len());
+        String::from_utf16_lossy(&w[..end])
+    }
+
     /// Device names and ranges, read once per scan.
     pub fn read_all() -> Vec<Reading> {
         let Some((num, pos, caps)) = fns() else { return Vec::new() };
@@ -194,9 +308,8 @@ mod imp {
             let ok = unsafe { caps(i as usize, &mut c, core::mem::size_of::<JoyCapsW>() as u32) }
                 == JOYERR_NOERROR;
             let (name, ranges, axis_count) = if ok {
-                let end = c.name.iter().position(|&w| w == 0).unwrap_or(c.name.len());
                 (
-                    String::from_utf16_lossy(&c.name[..end]),
+                    wide(&c.name),
                     [
                         (c.x_min, c.x_max),
                         (c.y_min, c.y_max),
@@ -223,6 +336,20 @@ mod imp {
                 axes,
                 buttons: info.buttons,
                 pov: (info.pov != POV_CENTERED && info.pov <= 36000).then_some(info.pov),
+                caps: if ok {
+                    Caps {
+                        num_axes: c.num_axes,
+                        max_axes: c.max_axes,
+                        num_buttons: c.num_buttons,
+                        max_buttons: c.max_buttons,
+                        flags: c.caps,
+                        ranges,
+                        reg_key: wide(&c.reg_key),
+                        oem: wide(&c.oem_vxd),
+                    }
+                } else {
+                    Caps::default()
+                },
             });
         }
         out
@@ -235,20 +362,31 @@ mod imp {
     pub fn available() -> bool {
         false
     }
+    pub fn refresh() -> bool {
+        false
+    }
+    pub fn silent_slots() -> Vec<(u32, u32)> {
+        Vec::new()
+    }
     pub fn read_all() -> Vec<Reading> {
         Vec::new()
     }
 }
 
-pub use imp::{available, read_all};
+pub use imp::{available, read_all, refresh, silent_slots};
 
 /// Logs every device's name, ids and current reading (for bug reports).
 pub fn log_devices() -> usize {
+    let refreshed = refresh();
     let all = read_all();
-    viper::log!("aircraft-tools: HOTAS check, {} device(s)", all.len());
+    viper::log!(
+        "aircraft-tools: HOTAS check v{}, {} device(s) (winmm table refreshed: {refreshed})",
+        env!("CARGO_PKG_VERSION"),
+        all.len()
+    );
     for r in &all {
         viper::log!(
-            "  #{} '{}' vid={:04x} pid={:04x} axes={} [{}] buttons={:?} pov={:?}",
+            "  #{} '{}' vid={:04x} pid={:04x} axes={} [{}] buttons={:?} pov={:?}{}",
             r.index,
             r.name,
             r.vid_pid.0,
@@ -256,8 +394,15 @@ pub fn log_devices() -> usize {
             r.axis_count,
             axes_line(r),
             pressed_buttons(r.buttons),
-            r.pov
+            r.pov,
+            if unmapped(r) { " UNMAPPED: winmm lists it but maps no axes or buttons" } else { "" }
         );
+        viper::log!("     {}", caps_line(&r.caps));
+    }
+    let silent = silent_slots();
+    if !silent.is_empty() {
+        let v: Vec<String> = silent.iter().map(|(i, e)| format!("#{i}:{e}")).collect();
+        viper::log!("  slots without a device (slot:error): {}", v.join(" "));
     }
     all.len()
 }
@@ -276,5 +421,46 @@ mod tests {
         assert_eq!(pressed_buttons(0b1001), [1, 4]);
         let r = Reading { axis_count: 3, axes: [12, -3, 100, 0, 0, 0], ..Default::default() };
         assert_eq!(axes_line(&r), "X+12 Y-3 Z+100");
+        assert!(!unmapped(&r));
+    }
+
+    #[test]
+    fn x56_as_bobinson_saw_it_reads_as_unmapped() {
+        // winmm's answer for both X56 halves: no axes, no buttons, every position 0.
+        let x56 = Reading {
+            index: 0,
+            name: String::from("Microsoft PC-joystick driver"),
+            vid_pid: (0x0738, 0x2221),
+            axis_count: 0,
+            axes: [-100, -100, -100, -100, -100, -100],
+            pov: Some(0),
+            caps: Caps { ranges: [(0, 65535); 6], ..Default::default() },
+            ..Default::default()
+        };
+        assert!(unmapped(&x56));
+        // 0.4.0 printed "X-100" here, as if the stick were pushed fully left.
+        assert_eq!(axes_line(&x56), "none");
+        let pad = Reading { axis_count: 6, caps: Caps { num_axes: 6, num_buttons: 14, ..Default::default() }, ..Default::default() };
+        assert!(!unmapped(&pad));
+    }
+
+    #[test]
+    fn caps_are_spelled_out() {
+        assert_eq!(caps_flags_line(0), "-");
+        assert_eq!(caps_flags_line(0x01 | 0x02 | 0x10 | 0x40), "Z R POV POVCTS");
+        let c = Caps {
+            num_axes: 4,
+            max_axes: 6,
+            num_buttons: 17,
+            max_buttons: 32,
+            flags: 0x13,
+            ranges: [(0, 65535); 6],
+            reg_key: String::from("DINPUT.DLL"),
+            oem: String::new(),
+        };
+        assert_eq!(
+            caps_line(&c),
+            "axes 4/6 buttons 17/32 caps [Z R POV] ranges [X0..65535 Y0..65535 Z0..65535 R0..65535 U0..65535 V0..65535] regkey 'DINPUT.DLL' oem ''"
+        );
     }
 }

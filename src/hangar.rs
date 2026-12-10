@@ -10,6 +10,10 @@
 //!   "Send to Its Spot" in the menu puts it back there.
 //! - 0.3.x also saved each aircraft's weapons and mods (the removed Weaponized Aircraft section)
 //!   and put them back on spawn. 0.4.0 ignores that field and rewrites such entries without it.
+//! - 0.4.2: each aircraft's look (tint and installed customisation items: livery, paint, parts) is
+//!   saved when it is registered or parked and put back after it is spawned, and every owned
+//!   aircraft is handed to the player: doors unlocked, not stolen, owned by the player, no
+//!   hotwiring (0.4.1 spawned it as a plain world vehicle the player was refused).
 
 use alloc::format;
 use alloc::rc::Rc;
@@ -17,6 +21,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use viper::commands::Args;
 use viper::{Blip, BlipType, Error, Flow, Game, Model, ScriptHandle, Vec3, Vehicle};
 
 use crate::{current_vehicle, with_target_vehicle, State};
@@ -26,6 +31,9 @@ pub const K_BLIPS: &str = "hangar.blips";
 const K_NEXT_ID: &str = "hangar.next_id";
 const P_OWNED: &str = "hangar.owned.";
 const P_SPOT: &str = "hangar.spot.";
+/// `hangar.look.<owned id>`: the aircraft's saved look (see [`encode_look`]). A key of its own so
+/// the owned entries keep the layout 0.3.x/0.4.1 read.
+const P_LOOK: &str = "hangar.look.";
 
 /// How often the hangar checks the spots.
 const TICK_MS: u64 = 1500;
@@ -46,6 +54,15 @@ pub struct Owned {
     pub model: u64,
     pub label: String,
     pub spot: Option<u32>,
+    /// Its look, put back when it is spawned (`None`: registered before 0.4.2 and not parked since).
+    pub look: Option<Look>,
+}
+
+/// An aircraft's look: the tint and the installed customisation items (livery, paint, parts).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    pub tint: Option<(u8, u8, u8)>,
+    pub items: Vec<u32>,
 }
 
 /// A parking spot.
@@ -70,6 +87,9 @@ pub struct Hangar {
     failed: Vec<u32>,
     blips: Vec<Blip>,
     task: Option<viper::TaskId>,
+    /// Owned vehicles handed over to the player (checked again on each tick; a fresh spawn joins
+    /// only once it is set up).
+    handed: Vec<ScriptHandle>,
 }
 
 // ---------------------------------------------------------------------------
@@ -95,7 +115,40 @@ pub fn decode_owned(id: u32, s: &str) -> Option<Owned> {
     };
     let _old_loadout = it.next()?;
     let label = String::from(it.next()?);
-    Some(Owned { id, model, label, spot })
+    Some(Owned { id, model, label, spot, look: None })
+}
+
+/// `rrggbb;item,item,...` (hex; `-` for no tint).
+pub fn encode_look(l: &Look) -> String {
+    let tint = l.tint.map(|(r, g, b)| format!("{r:02x}{g:02x}{b:02x}")).unwrap_or_else(|| String::from("-"));
+    let items: Vec<String> = l.items.iter().map(|h| format!("{h:x}")).collect();
+    format!("{tint};{}", items.join(","))
+}
+
+pub fn decode_look(s: &str) -> Option<Look> {
+    let (tint, items) = s.split_once(';')?;
+    let tint = match tint {
+        "-" => None,
+        t if t.len() == 6 => {
+            let c = |i: usize| u8::from_str_radix(t.get(i..i + 2)?, 16).ok();
+            Some((c(0)?, c(2)?, c(4)?))
+        }
+        _ => return None,
+    };
+    let items = items
+        .split(',')
+        .filter(|x| !x.is_empty())
+        .map(|x| u32::from_str_radix(x, 16).ok())
+        .collect::<Option<Vec<u32>>>()?;
+    Some(Look { tint, items })
+}
+
+/// What to change on a vehicle so its installed items are `want`: (remove, add). Only items the
+/// vehicle allows (`allowed`: hash, installed) are touched.
+pub fn look_changes(allowed: &[(u32, bool)], want: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let remove = allowed.iter().filter(|(h, on)| *on && !want.contains(h)).map(|(h, _)| *h).collect();
+    let add = allowed.iter().filter(|(h, on)| !*on && want.contains(h)).map(|(h, _)| *h).collect();
+    (remove, add)
 }
 
 /// `x;y;z;heading;name`.
@@ -141,6 +194,16 @@ impl Hangar {
         if dropped_loadouts > 0 {
             viper::log!("aircraft-tools: dropped the saved weapons of {dropped_loadouts} aircraft");
         }
+        for (k, v) in s.with_prefix(P_LOOK) {
+            let id = k.parse::<u32>().ok();
+            match (id.and_then(|id| self.owned.iter_mut().find(|o| o.id == id)), decode_look(&v)) {
+                (Some(o), Some(l)) => o.look = Some(l),
+                (None, _) => {
+                    let _ = s.remove(&format!("{P_LOOK}{k}"));
+                }
+                (Some(_), None) => viper::log!("aircraft-tools: skipped a bad saved look {k}"),
+            }
+        }
         for (k, v) in s.with_prefix(P_SPOT) {
             let id = k.parse::<u32>().ok();
             match id.and_then(|id| decode_spot(id, &v)) {
@@ -169,6 +232,10 @@ impl Hangar {
 
     fn save_owned(g: &Game<'_>, o: &Owned) {
         let _ = g.store().set(&format!("{P_OWNED}{}", o.id), encode_owned(o));
+    }
+
+    fn save_look(g: &Game<'_>, id: u32, l: &Look) {
+        let _ = g.store().set(&format!("{P_LOOK}{id}"), encode_look(l));
     }
 
     fn save_spot(g: &Game<'_>, s: &Spot) {
@@ -217,6 +284,184 @@ impl Hangar {
 }
 
 // ---------------------------------------------------------------------------
+// Look and access
+// ---------------------------------------------------------------------------
+
+// Vehicle script commands (hashes as the game's command table lists them; the same set Crime
+// Syndicate 0.3.2 uses to hand called vehicles over).
+const CMD_SET_VEHICLE_DOORS_LOCKED: u64 = 0xF8A2_AA26_6908_7595; // (veh, int)
+const CMD_SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS: u64 = 0x56B7_0723_DC7E_6882; // (veh, bool)
+const CMD_SET_DONT_ALLOW_PLAYER_ENTER_IF_LOCKED: u64 = 0x36FC_48F6_9C23_E0DD; // (veh, bool)
+const CMD_GET_VEHICLE_DOOR_LOCK_STATUS: u64 = 0xB0DB_962C_3798_02EB; // (veh) -> int
+const CMD_SET_VEHICLE_IS_STOLEN: u64 = 0x200D_A365_93CD_037E; // (veh, bool)
+const CMD_IS_VEHICLE_STOLEN: u64 = 0x14E9_193C_DDCC_A2CF; // (veh) -> bool
+const CMD_SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER: u64 = 0x12C6_863A_44A5_C057; // (veh, bool)
+const CMD_SET_VEHICLE_IS_CONSIDERED_BY_PLAYER: u64 = 0x93A7_DA1A_AB7F_F2C7; // (veh, bool)
+const CMD_SET_VEHICLE_NEEDS_TO_BE_HOTWIRED: u64 = 0xE0EF_4FFB_6A7C_23C7; // (veh, bool)
+const CMD_SET_VEHICLE_UNDRIVEABLE: u64 = 0x8EC5_D56B_9177_B454; // (veh, bool)
+const CMD_SET_VEHICLE_INFLUENCES_WANTED_LEVEL: u64 = 0x02AF_E25D_3E7B_D0BF; // (veh, bool)
+const CMD_SET_VEHICLE_ALARM: u64 = 0xAF1B_44AD_E11A_2AB3; // (veh, bool)
+const CMD_IS_VEHICLE_DRIVEABLE: u64 = 0xF09D_8C86_4792_D64E; // (veh, bool, bool) -> bool
+const VEHICLE_UNLOCKED: i32 = 1;
+
+/// How long after a spawn the look is put back (the vehicle is finalized into the scene by then),
+/// and how often it is tried while the vehicle has no appearance component yet.
+const LOOK_DELAY_MS: u64 = 2500;
+/// How long after a spawn the aircraft is handed over (finalized into the scene by then).
+const SECURE_DELAY_MS: u64 = 2000;
+const LOOK_TRIES: u32 = 8;
+
+/// The vehicle's door lock state, stolen flag and whether it is drivable.
+pub fn access(g: &Game<'_>, v: &Vehicle<'_>) -> Option<(i32, bool, bool)> {
+    let h = v.handle().ok()?;
+    let mut a = Args::new();
+    a.handle(h);
+    // SAFETY: (Vehicle) -> int / bool, as the game's command table describes them.
+    let lock = unsafe { g.call_by_hash(CMD_GET_VEHICLE_DOOR_LOCK_STATUS, &a, 1) }?.i32();
+    let stolen = unsafe { g.call_by_hash(CMD_IS_VEHICLE_STOLEN, &a, 1) }?.bool();
+    let mut b = Args::new();
+    b.handle(h).bool(false).bool(false);
+    // SAFETY: (Vehicle, bool, bool) -> bool.
+    let drivable = unsafe { g.call_by_hash(CMD_IS_VEHICLE_DRIVEABLE, &b, 1) }?.bool();
+    Some((lock, stolen, drivable))
+}
+
+/// Hands an owned aircraft to the player: doors unlocked (and the player allowed in), not stolen,
+/// owned by and known to the player, no hotwiring, drivable, no alarm, and taking it raises no
+/// wanted level. Returns the access state after.
+pub fn secure(g: &Game<'_>, v: &Vehicle<'_>, why: &str) -> Option<(i32, bool, bool)> {
+    let h = v.handle().ok()?;
+    let before = access(g, v);
+    let call = |hash: u64, f: &dyn Fn(&mut Args)| {
+        let mut a = Args::new();
+        a.handle(h);
+        f(&mut a);
+        // SAFETY: each command takes (Vehicle, int|bool) and returns nothing.
+        let _ = unsafe { g.call_by_hash(hash, &a, 0) };
+    };
+    call(CMD_SET_VEHICLE_DOORS_LOCKED, &|a| {
+        a.i32(VEHICLE_UNLOCKED);
+    });
+    for (cmd, on) in [
+        (CMD_SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS, false),
+        (CMD_SET_DONT_ALLOW_PLAYER_ENTER_IF_LOCKED, false),
+        (CMD_SET_VEHICLE_IS_STOLEN, false),
+        (CMD_SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER, true),
+        (CMD_SET_VEHICLE_IS_CONSIDERED_BY_PLAYER, true),
+        (CMD_SET_VEHICLE_NEEDS_TO_BE_HOTWIRED, false),
+        (CMD_SET_VEHICLE_UNDRIVEABLE, false),
+        (CMD_SET_VEHICLE_INFLUENCES_WANTED_LEVEL, false),
+        (CMD_SET_VEHICLE_ALARM, false),
+    ] {
+        call(cmd, &|a| {
+            a.bool(on);
+        });
+    }
+    let after = access(g, v);
+    viper::log!("aircraft-tools: handed over ({why}): lock/stolen/drivable {before:?} -> {after:?}");
+    after
+}
+
+/// [`secure`], and keeps the vehicle on the list the tick checks.
+fn hand_over(g: &Game<'_>, state: &Rc<RefCell<State>>, v: &Vehicle<'_>, why: &str) {
+    secure(g, v, why);
+    if let Ok(h) = v.handle() {
+        let mut st = state.borrow_mut();
+        if !st.hangar.handed.contains(&h) {
+            st.hangar.handed.push(h);
+        }
+    }
+}
+
+/// Whether the access state is the one [`secure`] sets.
+fn is_secured(a: Option<(i32, bool, bool)>) -> bool {
+    // 0 (no lock) or 1 (unlocked); anything else (2 locked, 3 lockout player only, 4 locked player
+    // inside, 7 can be broken into, 10 cannot enter...) keeps the player out.
+    matches!(a, Some((0 | VEHICLE_UNLOCKED, false, _)))
+}
+
+/// The vehicle's look now. `None` while it isn't streamed in (no tint and no items to read).
+pub fn capture_look(v: &Vehicle<'_>) -> Option<Look> {
+    let tint = v.tint().ok();
+    let items: Vec<u32> = v.custom_items().ok()?.into_iter().filter(|i| i.installed).map(|i| i.hash).collect();
+    (tint.is_some() || !items.is_empty()).then_some(Look { tint, items })
+}
+
+/// Puts `look` back on the vehicle `h` once it can take it (retried while it has no appearance
+/// component), and checks it held.
+fn restore_look(g: &Game<'_>, h: ScriptHandle, look: Look, label: String) {
+    let mut tries = 0u32;
+    fn attempt(g: &Game<'_>, h: ScriptHandle, look: &Look, label: &str, tries: &mut u32) -> bool {
+        *tries += 1;
+        let Some(v) = g.vehicle_from_handle(h) else { return true };
+        let Ok(items) = v.custom_items() else { return *tries >= LOOK_TRIES };
+        if items.is_empty() && !look.items.is_empty() && *tries < LOOK_TRIES {
+            return false;
+        }
+        let allowed: Vec<(u32, bool)> = items.iter().map(|i| (i.hash, i.installed)).collect();
+        let (remove, add) = look_changes(&allowed, &look.items);
+        for &x in &remove {
+            let _ = v.remove_custom_item(x);
+        }
+        for &x in &add {
+            let _ = v.add_custom_item(x);
+        }
+        if let Some((r, gr, b)) = look.tint {
+            let _ = v.set_tint(r, gr, b);
+        }
+        let now = capture_look(&v).unwrap_or_default();
+        let missing = look.items.iter().filter(|x| !now.items.contains(x)).count();
+        let extra = now.items.iter().filter(|x| !look.items.contains(x)).count();
+        viper::log!(
+            "aircraft-tools: {label}: look put back (removed {}, added {}): {} of {} items, {extra} extra, tint {:?} -> {:?}",
+            remove.len(),
+            add.len(),
+            look.items.len() - missing,
+            look.items.len(),
+            look.tint,
+            now.tint
+        );
+        true
+    }
+    g.after(LOOK_DELAY_MS, move |g| {
+        if !attempt(g, h, &look, &label, &mut tries) {
+            let look = look.clone();
+            let label = label.clone();
+            let mut tries = tries;
+            g.every(LOOK_DELAY_MS, move |g| {
+                Ok(if attempt(g, h, &look, &label, &mut tries) { Flow::Stop } else { Flow::Continue })
+            });
+        }
+        Ok(())
+    });
+}
+
+/// Logs a vehicle's allowed customisation items (hash/slot, `*` installed) once it has them.
+fn log_items(g: &Game<'_>, h: ScriptHandle, label: &str) {
+    let label = String::from(label);
+    g.after(LOOK_DELAY_MS * 2, move |g| {
+        let Some(v) = g.vehicle_from_handle(h) else { return Ok(()) };
+        let items = v.custom_items().unwrap_or_default();
+        let list: Vec<String> = items
+            .iter()
+            .map(|i| format!("{:x}/{}{}", i.hash, i.slot, if i.installed { "*" } else { "" }))
+            .collect();
+        viper::log!("aircraft-tools: {label} items: {} tint {:?}", list.join(" "), v.tint().ok());
+        Ok(())
+    });
+}
+
+/// Records the look of owned aircraft `id` from its vehicle.
+fn save_look_of(g: &Game<'_>, state: &Rc<RefCell<State>>, id: u32, v: &Vehicle<'_>) {
+    let Some(look) = capture_look(v) else { return };
+    Hangar::save_look(g, id, &look);
+    viper::log!("aircraft-tools: saved the look of #{id}: {}", encode_look(&look));
+    if let Some(o) = state.borrow_mut().hangar.owned.iter_mut().find(|o| o.id == id) {
+        o.look = Some(look);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
 
@@ -230,8 +475,11 @@ fn model_label(g: &Game<'_>, model: u64) -> String {
 
 /// Registers the aircraft you're in (or the nearest within 35 m) as owned. Returns its id.
 pub fn register_target(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Option<u32> {
-    let found = with_target_vehicle(g, |v| Some((v.handle().ok()?, v.model().ok()?.hash()))).flatten();
-    let Some((h, model)) = found else {
+    let found = with_target_vehicle(g, |v| {
+        Some((v.handle().ok()?, v.model().ok()?.hash(), capture_look(v)))
+    })
+    .flatten();
+    let Some((h, model, look)) = found else {
         let _ = g.notify("Get in an aircraft or stand within 35 m of one first");
         return None;
     };
@@ -248,12 +496,19 @@ pub fn register_target(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Option<u32> 
         return None;
     }
     let id = hg.take_id(g);
-    let o = Owned { id, model, label: model_label(g, model), spot: None };
+    let o = Owned { id, model, label: model_label(g, model), spot: None, look: look.clone() };
     Hangar::save_owned(g, &o);
+    if let Some(l) = &look {
+        Hangar::save_look(g, id, l);
+    }
     let _ = g.notify(&format!("Registered {} as yours. Park it to give it a spot.", o.label));
     viper::log!("aircraft-tools: registered {} (#{id}, model {model:#x})", o.label);
     hg.owned.push(o);
     hg.set_live(id, h);
+    drop(st);
+    if let Some(v) = g.vehicle_from_handle(h) {
+        hand_over(g, state, &v, "registered");
+    }
     Some(id)
 }
 
@@ -275,6 +530,11 @@ pub fn park_here(g: &Game<'_>, state: &Rc<RefCell<State>>) -> bool {
             .filter(|id| st.hangar.owned(*id).is_some())
     };
     let Some(id) = known.or_else(|| register_target(g, state)) else { return false };
+    // Parking records the look it has now (a repaint since registering, or an aircraft registered
+    // before 0.4.2 that had none saved).
+    if let Some(v) = g.vehicle_from_handle(h) {
+        save_look_of(g, state, id, &v);
+    }
     if state.borrow().hangar.spots.len() >= MAX_SPOTS {
         let _ = g.notify(&format!("You have {MAX_SPOTS} spots already; delete one first"));
         return false;
@@ -345,6 +605,7 @@ pub fn unregister(g: &Game<'_>, state: &Rc<RefCell<State>>, id: u32) {
         let o = hg.owned.remove(pos);
         hg.live.retain(|(i, _)| *i != id);
         let _ = g.store().remove(&format!("{P_OWNED}{id}"));
+        let _ = g.store().remove(&format!("{P_LOOK}{id}"));
         o.label
     };
     refresh_blips(g, state);
@@ -486,6 +747,17 @@ pub fn refresh_blips(g: &Game<'_>, state: &Rc<RefCell<State>>) {
         match g.add_blip(BlipType::LOCATION, at) {
             Ok(b) => {
                 let _ = g.set_blip_name(b, &name);
+                // A plain location blip has no colour of its own; every blip that shows on the map
+                // in VIper's mods carries a colour style.
+                let _ = g.set_blip_style(b, BlipType::GREEN, true);
+                viper::log!(
+                    "aircraft-tools: blip {} for {name} at ({:.1}, {:.1}, {:.1}): {:?}",
+                    b.id(),
+                    at.x,
+                    at.y,
+                    at.z,
+                    g.blip_info(b)
+                );
                 made.push(b);
             }
             Err(e) => viper::log!("aircraft-tools: no blip for {name}: {e}"),
@@ -547,10 +819,43 @@ pub fn tick(g: &Game<'_>, state: &Rc<RefCell<State>>) {
         }
         hg.live.retain(|(i, _)| !gone.contains(i));
         hg.failed.retain(|i| !left.contains(i));
+        let live = hg.live.clone();
+        hg.handed.retain(|h| live.iter().any(|(_, lh)| lh == h));
         jobs
     };
     for (o, spot) in jobs {
         spawn_on_spot(g, state, &o, &spot);
+    }
+    // The game may lock a vehicle again (when it streams it back in, say): an owned one near the
+    // player that isn't open to them is handed over again.
+    let handed = state.borrow().hangar.handed.clone();
+    let near: Vec<ScriptHandle> = {
+        let st = state.borrow();
+        st.hangar
+            .live
+            .iter()
+            .filter(|(id, _)| st.hangar.live_vehicle(g, *id).is_some())
+            .map(|(_, h)| *h)
+            .collect()
+    };
+    for h in near {
+        let Some(v) = g.vehicle_from_handle(h) else { continue };
+        if !handed.contains(&h) {
+            continue;
+        }
+        if v.position().is_ok_and(|p| p.distance(here) <= SPAWN_RADIUS_M) && !is_secured(access(g, &v)) {
+            secure(g, &v, "locked again");
+        }
+    }
+    // A spot blip the game dropped is put back.
+    let lost = {
+        let st = state.borrow();
+        let hg = &st.hangar;
+        hg.blips_on && hg.blips.iter().any(|b| !g.blip_exists(*b))
+    };
+    if lost {
+        viper::log!("aircraft-tools: a spot blip was gone; putting the blips back");
+        refresh_blips(g, state);
     }
 }
 
@@ -572,6 +877,9 @@ fn spawn_on_spot(g: &Game<'_>, state: &Rc<RefCell<State>>, o: &Owned, spot: &Spo
         let taken = state.borrow().hangar.live.iter().any(|(_, lh)| *lh == h);
         if !taken {
             state.borrow_mut().hangar.set_live(o.id, h);
+            if let Some(v) = g.vehicle_from_handle(h) {
+                hand_over(g, state, &v, "found on its spot");
+            }
             return;
         }
     }
@@ -583,6 +891,25 @@ fn spawn_on_spot(g: &Game<'_>, state: &Rc<RefCell<State>>, o: &Owned, spot: &Spo
             let Ok(h) = v.handle() else { return };
             state.borrow_mut().hangar.set_live(o.id, h);
             viper::log!("aircraft-tools: {} waits at {}", o.label, spot.name);
+            // Not at once: the vehicle commands read components the world manager is still setting up
+            // right after the spawn (one of them crashed the game on a fresh vehicle in testing).
+            let s = Rc::clone(state);
+            g.after(SECURE_DELAY_MS, move |g| {
+                if let Some(v) = g.vehicle_from_handle(h) {
+                    hand_over(g, &s, &v, "spawned");
+                }
+                Ok(())
+            });
+            match o.look.clone() {
+                Some(look) => restore_look(g, h, look, o.label.clone()),
+                None => {
+                    viper::log!(
+                        "aircraft-tools: {} has no saved look (registered before 0.4.2): park it again to save it",
+                        o.label
+                    );
+                    log_items(g, h, &o.label);
+                }
+            }
         }
         // The model is still streaming in: the next tick tries again.
         Err(Error::ModelStreaming) => {}
@@ -612,6 +939,7 @@ mod tests {
             model: 0x1234_5678_9abc_def0,
             label: String::from("Sea Sparrow; Mk II"),
             spot: Some(3),
+            look: None,
         };
         assert_eq!(decode_owned(7, &encode_owned(&o)), Some(o.clone()));
         let none = Owned { spot: None, ..o };
@@ -623,11 +951,36 @@ mod tests {
     #[test]
     fn old_loadouts_are_ignored() {
         // A 0.3.x entry with saved weapons, and one whose loadout field is garbage.
-        let want = Owned { id: 4, model: 0xabc, label: String::from("Buzzard; Attack"), spot: Some(2) };
+        let want = Owned { id: 4, model: 0xabc, label: String::from("Buzzard; Attack"), spot: Some(2), look: None };
         assert_eq!(decode_owned(4, "abc;2;deadbeef,10;Buzzard; Attack"), Some(want.clone()));
         assert_eq!(decode_owned(4, "abc;2;not hex!;Buzzard; Attack"), Some(want.clone()));
         // Rewritten without a loadout, in the layout 0.3.x reads as "no items".
         assert_eq!(encode_owned(&want), "abc;2;;Buzzard; Attack");
+    }
+
+    #[test]
+    fn look_round_trips() {
+        let l = Look { tint: Some((255, 8, 0)), items: alloc::vec![0xdead_beef, 0x12, 0] };
+        assert_eq!(encode_look(&l), "ff0800;deadbeef,12,0");
+        assert_eq!(decode_look(&encode_look(&l)), Some(l));
+        let bare = Look { tint: None, items: Vec::new() };
+        assert_eq!(encode_look(&bare), "-;");
+        assert_eq!(decode_look("-;"), Some(bare));
+        assert_eq!(decode_look("ff08;1"), None);
+        assert_eq!(decode_look("ff0800;zz"), None);
+        assert_eq!(decode_look("ff0800"), None);
+    }
+
+    #[test]
+    fn look_changes_only_touch_allowed_items() {
+        // Spawned with livery 2 and part 9; saved with livery 1 and part 9; 77 isn't allowed.
+        let allowed = [(1, false), (2, true), (9, true), (5, false)];
+        let (remove, add) = look_changes(&allowed, &[1, 9, 77]);
+        assert_eq!(remove, [2]);
+        assert_eq!(add, [1]);
+        assert_eq!(look_changes(&allowed, &[2, 9]), (Vec::new(), Vec::new()));
+        assert!(is_secured(Some((1, false, true))) && is_secured(Some((0, false, false))));
+        assert!(!is_secured(Some((2, false, true))) && !is_secured(Some((1, true, true))) && !is_secured(None));
     }
 
     #[test]

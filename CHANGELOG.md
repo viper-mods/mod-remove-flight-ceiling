@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.4.2
+
+- **My Hangar: your aircraft comes back as yours.** An owned aircraft spawned on its spot is now
+  handed to you a moment after it appears: doors unlocked, not marked stolen, owned by you, no
+  hotwiring, no alarm, and taking it raises no wanted level. The game is checked again while
+  you're near it, and the aircraft is unlocked again if the game locks it.
+- **My Hangar: same paint after a restart.** The aircraft's look (its colour and installed parts)
+  is saved when you register or park it and put back after it spawns. An aircraft registered
+  with an older version has no look saved yet: use Park Here on it once (in it, on its spot) to
+  save it.
+- **My Hangar: spot blips.** Spot blips now carry a colour, like every other VIper mod's map
+  markers (0.4.1's had none), and a spot blip the game drops is put back.
+- **HOTAS Check:** refreshes Windows' joystick list before it reads, and Log Devices now writes
+  each device's full details (axis and button counts, axis ranges, flags) plus the empty slots.
+  A device that Windows' old joystick API lists but reads nothing from now says "Not readable
+  yet" instead of showing a fake full-left X axis. Some HOTAS sets, such as the Logitech X56,
+  show up like this; reading them directly is the next step.
+- VIper framework aa18256e (unchanged).
+
 ## v0.4.1
 
 - Menu works with a controller (hold L3+R3 to open; VIper framework aa18256e).
