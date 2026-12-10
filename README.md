@@ -1,7 +1,15 @@
-# Remove Flight Ceiling
+# Aircraft Tools
 
-Lifts the ~850 m aircraft altitude ceiling, keeps the engine from stalling up high, and shows a live
-altitude HUD.
+Everything for flying in one menu (F10, rebindable):
+
+- **Flight Ceiling & Altitude HUD**: lifts the ~850 m aircraft ceiling, keeps the engine from
+  stalling or taking damage up high, optionally mutes stall alarms, boosts climb, and shows a live
+  MSL / AGL / vertical-speed readout.
+- **Weaponized Aircraft** (F9 opens it directly): spawns military and other aircraft from the
+  game's live vehicle catalog and installs their weapons and mods, by slot or all at once.
+
+Each section has its own on/off switch. The store id is still `remove-flight-ceiling`, so earlier
+installs upgrade in place; it also replaces the separate `weaponized-aircraft` mod.
 
 A [VIper](https://github.com/viper-community/viper) mod for GTA VI. Install it from the mod store
 in the VIper launcher.

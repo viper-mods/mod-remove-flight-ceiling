@@ -1,7 +1,7 @@
 # What the VIper marketplace needs to know about this mod. The version is the one in Cargo.toml.
 id = "remove-flight-ceiling"
 dll = "viper_remove_flight_ceiling.dll"
-name = "Remove Flight Ceiling"
-description = "Lifts the ~850m aircraft altitude ceiling so planes and helicopters can fly freely at any height, with engine stall/damage prevention, optional stall-warning muting, live MSL/AGL altitude HUD, and high-altitude lift boost. Press F10 (rebindable) to toggle."
+name = "Aircraft Tools"
+description = "Everything for flying in one menu (F10). Flight Ceiling & Altitude HUD: fly past the ~850m ceiling without stalls or engine damage, mute stall alarms, boost climb, and see a live MSL/AGL/vertical-speed readout. Weaponized Aircraft (F9 opens it directly): spawn Buzzards, Valkyries, Sea Sparrows, Lazers and other military aircraft, and equip their weapons and mods. Each part has its own on/off switch."
 license = "GPL-3.0-or-later"
 abi = 2

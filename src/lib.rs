@@ -1,110 +1,56 @@
-//! Remove Flight Ceiling (`remove-flight-ceiling` v0.1.0) for GTA VI (VIper).
+//! Aircraft Tools (`remove-flight-ceiling`) for GTA VI (VIper).
 //!
-//! Removes the aircraft altitude ceiling so planes and helicopters can climb past
-//! GTA VI's ~850m ceiling without engine stalls, stall warning spam, or downward
-//! ceiling clamping, and provides a live MSL / AGL / V/S altitude HUD readout.
+//! One menu with two sections, each with its own on/off switch:
+//! - **Flight Ceiling & Altitude HUD**: lifts the ~850 m aircraft ceiling (lift decay, engine
+//!   stall and damage, downward clamp), optional stall-warning muting, a high-altitude lift boost
+//!   and a live MSL / AGL / V/S altitude readout.
+//! - **Weaponized Aircraft**: spawns military and other aircraft variants from the live vehicle
+//!   catalog and installs the game's vehicle custom items (weapons, missiles, turrets) on the
+//!   current or nearest aircraft, by slot or all at once.
 //!
-//! Default keys (all rebindable in VIper's Key Bindings tab or
-//! `mods/viper_remove_flight_ceiling.toml`):
-//! - **F10**: Open the Remove Flight Ceiling menu
-//! - `toggle_flight_ceiling` (unbound by default): Toggle ceiling removal
-//! - `toggle_altitude_hud` (unbound by default): Toggle altitude HUD readout
+//! Default keys (all rebindable in VIper's Key Bindings tab):
+//! - **F10** (`menu`): open the Aircraft Tools menu
+//! - **F9** (`weapons_menu`): open the menu straight on the Weaponized Aircraft section
+//! - `toggle_flight_ceiling`, `toggle_altitude_hud`: unbound by default
 
 #![no_std]
 
 extern crate alloc;
 
-use alloc::format;
+mod flight;
+mod menu;
+mod weapons;
+
 use alloc::rc::Rc;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use viper::commands::Args;
-use viper::controls::{self, Control};
-use viper::menu::{Event, Menu, MenuHandler, Page, Row};
-use viper::{Flow, Game, Key, Mod, Result, ScriptHandle, TaskId, Vec3, Vehicle};
+use viper::catalog::VehicleModel;
+use viper::{Game, Key, Mod, TaskId, Vehicle, VehicleCustomItem};
+
+use flight::ClimbBoost;
 
 viper::register!(register);
 
-// ---------------------------------------------------------------------------
-// Verified GTA VI native hashes (verified in game_scarlett_master.exe / natives.json)
-// ---------------------------------------------------------------------------
-const HASH_GET_ENTITY_HEIGHT_ABOVE_GROUND: u64 = 0x5F709C16F2C4A451; // (Entity, BOOL) -> float
-const HASH_ENABLE_STALL_WARNING_SOUNDS: u64 = 0x9808304D3EA6F829; // (Vehicle, BOOL) -> void
-const HASH_SET_VEHICLE_MAX_SPEED: u64 = 0xD264EE6C33562751; // (Vehicle, float) -> void
-const HASH_SET_ENTITY_MAX_SPEED: u64 = 0x92685101D5F8B3BF; // (Entity, float) -> void
-const HASH_SET_VEHICLE_ENGINE_ON: u64 = 0x3465D18749B305EB; // (Vehicle, BOOL, BOOL, BOOL) -> void
-const HASH_SET_VEHICLE_ENGINE_HEALTH: u64 = 0x74B9AB107423A466; // (Vehicle, float) -> void
-const HASH_GET_VEHICLE_ENGINE_HEALTH: u64 = 0xBC4DDF7E6F240053; // (Vehicle) -> float
-const HASH_SET_VEHICLE_UNDRIVEABLE: u64 = 0x8EC5D56B9177B454; // (Vehicle, BOOL) -> void
+// Store keys. The flight keys are the ones `remove-flight-ceiling` 0.1.0 used (same store).
+const K_FLIGHT_ENABLED: &str = "aircraft_tools.flight_enabled";
+const K_WEAPONS_ENABLED: &str = "aircraft_tools.weapons_enabled";
+const K_MIGRATED: &str = "aircraft_tools.migrated";
+const K_CEILING: &str = "flight_ceiling.enabled";
+const K_HUD: &str = "flight_ceiling.hud";
+const K_HUD_VEH_ONLY: &str = "flight_ceiling.hud_veh_only";
+const K_SILENCE_STALL: &str = "flight_ceiling.silence_stall";
+const K_BOOST: &str = "flight_ceiling.boost";
+const K_AUTO_EQUIP: &str = "weaponized_aircraft.auto_equip";
 
-// Controls used to read pilot climb / throttle intent above the vanilla ceiling.
-const CTRL_FLY_THROTTLE_UP: Control = Control::named("INPUT_VEH_FLY_THROTTLE_UP");
-const CTRL_FLY_PITCH_UD: Control = Control::named("INPUT_VEH_FLY_PITCH_UD");
-const CTRL_VEH_ACCELERATE: Control = Control::named("INPUT_VEH_ACCELERATE");
-const CTRL_VEH_HANDBRAKE: Control = Control::named("INPUT_VEH_HANDBRAKE");
+/// The absorbed `weaponized-aircraft` mod: its package folder and the store keys it kept there.
+const OLD_WEAPONS_PACKAGE: &str = "viper-weaponized-aircraft";
+const OLD_WEAPONS_PREFIX: &str = "weaponized_aircraft.";
 
-// Altitude thresholds (metres). Vanilla ceiling starts cutting lift / stalling around 800-850m.
-const CEILING_GUARD_Z: f32 = 700.0;
-const VANILLA_CEILING_Z: f32 = 850.0;
-const MAX_SAFE_SPEED: f32 = 285.0;
-
-const PHYSICS_TICK_MS: u64 = 16;
-const HUD_TICK_MS: u64 = 250;
-
-const PAGE_MAIN: u32 = 0;
-
-const ROW_TOGGLE_CEILING: usize = 0;
-const ROW_TOGGLE_HUD: usize = 1;
-const ROW_HUD_VEHICLE_ONLY: usize = 2;
-const ROW_SILENCE_STALL: usize = 3;
-const ROW_CLIMB_BOOST: usize = 4;
-const ROW_BOOST_500M: usize = 5;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ClimbBoost {
-    Normal = 0,
-    Fast = 1,
-    Stratosphere = 2,
-}
-
-impl ClimbBoost {
-    fn from_i64(v: i64) -> Self {
-        match v {
-            1 => Self::Fast,
-            2 => Self::Stratosphere,
-            _ => Self::Normal,
-        }
-    }
-
-    fn next(self) -> Self {
-        match self {
-            Self::Normal => Self::Fast,
-            Self::Fast => Self::Stratosphere,
-            Self::Stratosphere => Self::Normal,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Normal => "Normal (1x)",
-            Self::Fast => "Fast (2x)",
-            Self::Stratosphere => "Stratosphere (3x)",
-        }
-    }
-
-    fn multiplier(self) -> f32 {
-        match self {
-            Self::Normal => 1.0,
-            Self::Fast => 2.0,
-            Self::Stratosphere => 3.0,
-        }
-    }
-}
-
-struct State {
+pub(crate) struct State {
+    // Flight Ceiling & Altitude HUD
+    flight_enabled: bool,
     ceiling_removed: bool,
     hud_enabled: bool,
     hud_vehicle_only: bool,
@@ -115,11 +61,21 @@ struct State {
     last_hud_text: String,
     hud_ticks: u32,
     hud_shown: bool,
+    // Weaponized Aircraft
+    weapons_enabled: bool,
+    auto_equip_all: bool,
+    auto_equip_task: Option<TaskId>,
+    priority_list: Vec<VehicleModel>,
+    other_list: Vec<VehicleModel>,
+    unnamed_list: Vec<VehicleModel>,
+    slot_list: Vec<u32>,
+    open_slot_items: Vec<VehicleCustomItem>,
 }
 
 impl State {
     fn new() -> Self {
         Self {
+            flight_enabled: true,
             ceiling_removed: true,
             hud_enabled: true,
             hud_vehicle_only: true,
@@ -130,549 +86,202 @@ impl State {
             last_hud_text: String::new(),
             hud_ticks: 0,
             hud_shown: false,
+            weapons_enabled: true,
+            auto_equip_all: false,
+            auto_equip_task: None,
+            priority_list: Vec::new(),
+            other_list: Vec::new(),
+            unnamed_list: Vec::new(),
+            slot_list: Vec::new(),
+            open_slot_items: Vec::new(),
         }
     }
 
     fn load(&mut self, g: &Game<'_>) {
         let s = g.store();
-        self.ceiling_removed = s.get_bool("flight_ceiling.enabled").unwrap_or(true);
-        self.hud_enabled = s.get_bool("flight_ceiling.hud").unwrap_or(true);
-        self.hud_vehicle_only = s.get_bool("flight_ceiling.hud_veh_only").unwrap_or(true);
-        self.silence_stall = s.get_bool("flight_ceiling.silence_stall").unwrap_or(true);
-        self.climb_boost = ClimbBoost::from_i64(s.get_i64("flight_ceiling.boost").unwrap_or(0));
+        self.flight_enabled = s.get_bool(K_FLIGHT_ENABLED).unwrap_or(true);
+        self.weapons_enabled = s.get_bool(K_WEAPONS_ENABLED).unwrap_or(true);
+        self.ceiling_removed = s.get_bool(K_CEILING).unwrap_or(true);
+        self.hud_enabled = s.get_bool(K_HUD).unwrap_or(true);
+        self.hud_vehicle_only = s.get_bool(K_HUD_VEH_ONLY).unwrap_or(true);
+        self.silence_stall = s.get_bool(K_SILENCE_STALL).unwrap_or(true);
+        self.climb_boost = ClimbBoost::from_i64(s.get_i64(K_BOOST).unwrap_or(0));
+        self.auto_equip_all = s.get_bool(K_AUTO_EQUIP).unwrap_or(false);
     }
 
     fn save(&self, g: &Game<'_>) {
         let s = g.store();
-        let _ = s.set("flight_ceiling.enabled", self.ceiling_removed);
-        let _ = s.set("flight_ceiling.hud", self.hud_enabled);
-        let _ = s.set("flight_ceiling.hud_veh_only", self.hud_vehicle_only);
-        let _ = s.set("flight_ceiling.silence_stall", self.silence_stall);
-        let _ = s.set("flight_ceiling.boost", self.climb_boost as i64);
+        let _ = s.set(K_FLIGHT_ENABLED, self.flight_enabled);
+        let _ = s.set(K_WEAPONS_ENABLED, self.weapons_enabled);
+        let _ = s.set(K_CEILING, self.ceiling_removed);
+        let _ = s.set(K_HUD, self.hud_enabled);
+        let _ = s.set(K_HUD_VEH_ONLY, self.hud_vehicle_only);
+        let _ = s.set(K_SILENCE_STALL, self.silence_stall);
+        let _ = s.set(K_BOOST, self.climb_boost as i64);
+        let _ = s.set(K_AUTO_EQUIP, self.auto_equip_all);
     }
 }
 
+/// The vehicle the player is in.
+pub(crate) fn current_vehicle<'g>(g: &'g Game<'_>) -> Option<Vehicle<'g>> {
+    // `Ped::vehicle` borrows the player; going through the handle gives one tied to `g`.
+    let h = g.player().ok()?.vehicle().ok()??.handle().ok()?;
+    g.vehicle_from_handle(h)
+}
+
 // ---------------------------------------------------------------------------
-// Native helpers
+// Settings migration from the absorbed `weaponized-aircraft` mod
 // ---------------------------------------------------------------------------
 
-fn native_height_above_ground(g: &Game<'_>, h: ScriptHandle) -> Option<f32> {
-    let mut a = Args::new();
-    a.handle(h).bool(true);
-    // SAFETY: ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(Entity, BOOL) -> float
-    unsafe { g.call_by_hash(HASH_GET_ENTITY_HEIGHT_ABOVE_GROUND, &a, 1) }.map(|r| r.f32())
+/// Undoes the store file's escapes (`\\`, `\t`, `\n`, `\r`).
+fn unescape(s: &str) -> Option<String> {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        out.push(match it.next()? {
+            '\\' => '\\',
+            't' => '\t',
+            'n' => '\n',
+            'r' => '\r',
+            _ => return None,
+        });
+    }
+    Some(out)
 }
 
-fn native_enable_stall_warning(g: &Game<'_>, h: ScriptHandle, enable: bool) {
-    let mut a = Args::new();
-    a.handle(h).bool(enable);
-    // SAFETY: AUDIO::ENABLE_STALL_WARNING_SOUNDS(Vehicle, BOOL) -> void
-    let _ = unsafe { g.call_by_hash(HASH_ENABLE_STALL_WARNING_SOUNDS, &a, 0) };
-}
-
-fn native_uncap_speed(g: &Game<'_>, h: ScriptHandle) {
-    let mut a = Args::new();
-    a.handle(h).f32(300.0);
-    // SAFETY: VEHICLE::SET_VEHICLE_MAX_SPEED(Vehicle, float) -> void
-    let _ = unsafe { g.call_by_hash(HASH_SET_VEHICLE_MAX_SPEED, &a, 0) };
-
-    let mut b = Args::new();
-    b.handle(h).f32(300.0);
-    // SAFETY: ENTITY::SET_ENTITY_MAX_SPEED(Entity, float) -> void
-    let _ = unsafe { g.call_by_hash(HASH_SET_ENTITY_MAX_SPEED, &b, 0) };
-}
-
-fn native_keep_engine_alive(g: &Game<'_>, h: ScriptHandle) {
-    let mut a = Args::new();
-    a.handle(h).bool(false);
-    // SAFETY: VEHICLE::SET_VEHICLE_UNDRIVEABLE(Vehicle, BOOL) -> void
-    let _ = unsafe { g.call_by_hash(HASH_SET_VEHICLE_UNDRIVEABLE, &a, 0) };
-
-    let mut b = Args::new();
-    b.handle(h).bool(true).bool(true).bool(false);
-    // SAFETY: VEHICLE::SET_VEHICLE_ENGINE_ON(Vehicle, BOOL, BOOL, BOOL) -> void
-    let _ = unsafe { g.call_by_hash(HASH_SET_VEHICLE_ENGINE_ON, &b, 0) };
-
-    // Prevent altitude stall damage from degrading engine health below 900.
-    let mut c = Args::new();
-    c.handle(h);
-    // SAFETY: VEHICLE::GET_VEHICLE_ENGINE_HEALTH(Vehicle) -> float
-    if let Some(res) = unsafe { g.call_by_hash(HASH_GET_VEHICLE_ENGINE_HEALTH, &c, 1) } {
-        let hp = res.f32();
-        if hp.is_finite() && hp < 900.0 {
-            let mut d = Args::new();
-            d.handle(h).f32(1000.0);
-            // SAFETY: VEHICLE::SET_VEHICLE_ENGINE_HEALTH(Vehicle, float) -> void
-            let _ = unsafe { g.call_by_hash(HASH_SET_VEHICLE_ENGINE_HEALTH, &d, 0) };
+/// Once: copies the `weaponized-aircraft` mod's saved settings into this mod's store. The
+/// `remove-flight-ceiling` settings need nothing: this is the same mod and keeps its store.
+fn migrate(g: &Game<'_>) {
+    let store = g.store();
+    if store.get(K_MIGRATED).is_some() {
+        return;
+    }
+    let mut copied = 0usize;
+    if let Ok(text) = g.read_other_mod_text(OLD_WEAPONS_PACKAGE, viper::storage::STORE_FILE) {
+        for line in text.lines() {
+            let line = line.trim_end_matches('\r');
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line
+                .split_once('\t')
+                .and_then(|(k, v)| Some((unescape(k)?, unescape(v)?)))
+            else {
+                continue;
+            };
+            if k.starts_with(OLD_WEAPONS_PREFIX)
+                && store.get(&k).is_none()
+                && store.set(&k, &v).is_ok()
+            {
+                copied += 1;
+            }
         }
     }
-}
-
-fn clamp_velocity(v: Vec3) -> Vec3 {
-    let len_sq = v.x * v.x + v.y * v.y + v.z * v.z;
-    if len_sq > MAX_SAFE_SPEED * MAX_SAFE_SPEED && len_sq.is_finite() {
-        let inv = MAX_SAFE_SPEED / sqrt_f32(len_sq);
-        Vec3::new(v.x * inv, v.y * inv, v.z * inv)
-    } else {
-        v
-    }
-}
-
-fn sqrt_f32(x: f32) -> f32 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    let mut g = x;
-    let mut i = 0;
-    while i < 8 {
-        g = 0.5 * (g + x / g);
-        i += 1;
-    }
-    g
+    let _ = store.set(K_MIGRATED, 1);
+    viper::log!("aircraft-tools: migrated {copied} setting(s) from weaponized-aircraft");
 }
 
 // ---------------------------------------------------------------------------
-// Core physics bypass & altitude HUD loops
+// Registration
 // ---------------------------------------------------------------------------
 
-fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
-    let (enabled, silence_stall, boost) = {
-        let st = state.borrow();
-        (st.ceiling_removed, st.silence_stall, st.climb_boost)
-    };
-    if !enabled {
-        return Ok(Flow::Stop);
+fn toggle_feature(
+    g: &Game<'_>,
+    state: &Rc<RefCell<State>>,
+    flip: impl FnOnce(&mut State) -> bool,
+    on_msg: &str,
+    off_msg: &str,
+) -> viper::Result<()> {
+    if !state.borrow().flight_enabled {
+        return g.notify(
+            "Flight Ceiling & Altitude HUD is off. Turn it on in the Aircraft Tools menu.",
+        );
     }
-
-    let Ok(me) = g.player() else {
-        return Ok(Flow::Continue);
-    };
-    let Ok(Some(veh)) = me.vehicle() else {
-        return Ok(Flow::Continue);
-    };
-    let Ok(pos) = veh.position() else {
-        return Ok(Flow::Continue);
-    };
-
-    if pos.z < CEILING_GUARD_Z {
-        return Ok(Flow::Continue);
-    }
-
-    if let Ok(h) = veh.handle() {
-        native_keep_engine_alive(g, h);
-        native_uncap_speed(g, h);
-        if silence_stall {
-            native_enable_stall_warning(g, h, false);
-        }
-    }
-
-    // Above 700m (and especially past the ~850m vanilla ceiling), counter the game's
-    // lift decay and downward ceiling clamping while respecting pilot throttle/pitch.
-    let Ok(mut vel) = veh.velocity() else {
-        return Ok(Flow::Continue);
-    };
-    let Ok([_right, fwd, up]) = veh.basis() else {
-        return Ok(Flow::Continue);
-    };
-
-    let throttle = controls::value(g, CTRL_FLY_THROTTLE_UP)
-        .max(controls::value(g, CTRL_VEH_ACCELERATE))
-        .max(if controls::pressed(g, controls::JUMP) { 1.0 } else { 0.0 })
-        .clamp(0.0, 1.0);
-    let pitch_input = controls::value(g, CTRL_FLY_PITCH_UD);
-    let handbrake = controls::pressed(g, CTRL_VEH_HANDBRAKE);
-
-    // Ramp compensation smoothly from 700m -> 850m+ so flying feels completely natural.
-    let zone_factor = ((pos.z - CEILING_GUARD_Z) / (VANILLA_CEILING_Z - CEILING_GUARD_Z)).clamp(0.2, 1.0);
-    let mult = boost.multiplier();
-
-    let mut adjusted = false;
-
-    // 1. Counteract forced nose-down/sink ceiling push when aircraft is upright and throttled.
-    if throttle > 0.05 || fwd.z > 0.05 || handbrake {
-        let climb_drive = (throttle * 0.7 + fwd.z.max(0.0) * 0.8 + if handbrake { 0.4 } else { 0.0 })
-            .clamp(0.0, 1.5);
-        // Apply upward lift along world Z and aircraft up/forward vectors to defeat ceiling drag.
-        let lift_z = (1.65 * climb_drive * zone_factor * mult).min(8.5);
-        let fwd_thrust = (0.75 * throttle * zone_factor * mult).min(4.5);
-
-        vel.x += fwd.x * fwd_thrust;
-        vel.y += fwd.y * fwd_thrust;
-        vel.z += lift_z + fwd.z * fwd_thrust + up.z.max(0.0) * (0.45 * zone_factor);
-
-        // If the game's ceiling limiter tried to clamp vertical velocity negative while climbing,
-        // restore a clean positive climb rate.
-        if (fwd.z > 0.08 || throttle > 0.45 || pitch_input < -0.15) && vel.z < 12.0 * mult {
-            vel.z = (vel.z + 2.5 * mult).min(45.0 * mult);
-        }
-        adjusted = true;
-    } else if pos.z >= VANILLA_CEILING_Z - 25.0 && vel.z < -2.0 && fwd.z >= -0.15 {
-        // Level flight above the ceiling: prevent sudden artificial gravity drop when cruising.
-        vel.z += 1.2 * zone_factor;
-        adjusted = true;
-    }
-
-    if adjusted {
-        let clamped = clamp_velocity(vel);
-        let _ = veh.set_velocity(clamped);
-    }
-
-    Ok(Flow::Continue)
-}
-
-fn format_altitude_hud(g: &Game<'_>, veh: Option<&Vehicle<'_>>, ceiling_removed: bool) -> Option<String> {
-    let me = g.player().ok()?;
-    let (pos, vel, handle) = if let Some(v) = veh {
-        (v.position().ok()?, v.velocity().unwrap_or(Vec3::ZERO), v.handle().ok())
-    } else {
-        (me.position().ok()?, me.velocity().unwrap_or(Vec3::ZERO), me.handle().ok())
-    };
-
-    let msl = pos.z;
-    let agl = handle
-        .and_then(|h| native_height_above_ground(g, h))
-        .filter(|v| v.is_finite())
-        .unwrap_or(msl);
-    let vs = vel.z;
-    let spd = sqrt_f32(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z) * 3.6; // km/h
-
-    let msl_i = msl as i32;
-    let agl_i = agl as i32;
-    let vs_i = vs as i32;
-    let spd_i = spd as i32;
-    let status = if ceiling_removed { "OFF" } else { "VANILLA" };
-
-    Some(format!(
-        "ALT: {msl_i}m MSL ({agl_i}m AGL) | V/S: {vs_i:+} m/s | {spd_i} km/h | CEILING: {status}"
-    ))
-}
-
-fn hud_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
-    let (hud_enabled, veh_only, ceiling_removed) = {
-        let st = state.borrow();
-        (st.hud_enabled, st.hud_vehicle_only, st.ceiling_removed)
-    };
-    if !hud_enabled {
+    let on = {
         let mut st = state.borrow_mut();
-        if st.hud_shown {
-            let _ = g.clear_help_text();
-            st.hud_shown = false;
-            st.last_hud_text.clear();
-        }
-        return Ok(Flow::Stop);
-    }
-
-    let me = g.player().ok();
-    let veh = me.as_ref().and_then(|p| p.vehicle().ok().flatten());
-    if veh_only && veh.is_none() {
-        let mut st = state.borrow_mut();
-        if st.hud_shown {
-            let _ = g.clear_help_text();
-            st.hud_shown = false;
-            st.last_hud_text.clear();
-        }
-        return Ok(Flow::Continue);
-    }
-
-    if let Some(line) = format_altitude_hud(g, veh.as_ref(), ceiling_removed) {
-        let mut st = state.borrow_mut();
-        st.hud_ticks = st.hud_ticks.saturating_add(1);
-        if line != st.last_hud_text || st.hud_ticks >= 20 {
-            st.last_hud_text = line.clone();
-            st.hud_ticks = 0;
-            st.hud_shown = true;
-            let _ = g.clear_help_text();
-            let _ = g.help_text(&line, 6_000);
-        }
-    }
-
-    Ok(Flow::Continue)
-}
-
-fn sync_tasks(g: &Game<'_>, state: &Rc<RefCell<State>>) {
-    let (want_phys, want_hud, old_phys, old_hud) = {
-        let mut st = state.borrow_mut();
-        (
-            st.ceiling_removed,
-            st.hud_enabled,
-            st.physics_task.take(),
-            st.hud_task.take(),
-        )
+        let on = flip(&mut st);
+        st.save(g);
+        on
     };
-    if let Some(id) = old_phys {
-        g.cancel(id);
-    }
-    if let Some(id) = old_hud {
-        g.cancel(id);
-    }
-
-    if want_phys {
-        let s = Rc::clone(state);
-        let id = g.every(PHYSICS_TICK_MS, move |g| physics_tick(g, &s));
-        state.borrow_mut().physics_task = Some(id);
-    } else if let Ok(me) = g.player() {
-        if let Ok(Some(v)) = me.vehicle() {
-            if let Ok(h) = v.handle() {
-                native_enable_stall_warning(g, h, true);
-            }
-        }
-    }
-
-    if want_hud {
-        let s = Rc::clone(state);
-        let id = g.every(HUD_TICK_MS, move |g| hud_tick(g, &s));
-        state.borrow_mut().hud_task = Some(id);
-    } else {
-        let mut st = state.borrow_mut();
-        if st.hud_shown {
-            let _ = g.clear_help_text();
-            st.hud_shown = false;
-            st.last_hud_text.clear();
-        }
-    }
-}
-
-fn boost_altitude_500m(g: &Game<'_>) -> Result<()> {
-    let me = g.player()?;
-    if let Some(veh) = me.vehicle()? {
-        let pos = veh.position()?;
-        let target = Vec3::new(pos.x, pos.y, pos.z + 500.0);
-        veh.set_position(target)?;
-        if let Ok(h) = veh.handle() {
-            native_keep_engine_alive(g, h);
-        }
-        let _ = g.notify(&format!("Boosted aircraft to {:.0}m MSL", target.z));
-    } else {
-        let _ = g.notify("Enter an aircraft or vehicle first");
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// F10 Menu
-// ---------------------------------------------------------------------------
-
-struct CeilingMenu {
-    state: Rc<RefCell<State>>,
-}
-
-impl CeilingMenu {
-    fn build_main(&self, g: &Game<'_>) -> Page {
-        let st = self.state.borrow();
-        let alt_hint = g
-            .player()
-            .ok()
-            .and_then(|p| p.position().ok())
-            .map(|p| format!("{:.0}m MSL", p.z))
-            .unwrap_or_else(|| String::from("--"));
-
-        let rows: Vec<Row> = vec![
-            Row::toggle("Remove Flight Ceiling", st.ceiling_removed)
-                .description("Bypasses the ~850m aircraft ceiling, engine stall cut-out, and lift clamp"),
-            Row::toggle("Altitude HUD Readout", st.hud_enabled)
-                .description("Shows live MSL, AGL, vertical speed (V/S), and speed on screen"),
-            Row::toggle("HUD Only in Vehicle", st.hud_vehicle_only)
-                .description("Automatically hides the altitude readout while on foot"),
-            Row::toggle("Silence Stall Warnings", st.silence_stall)
-                .description("Mutes high-altitude stall warning alarms via ENABLE_STALL_WARNING_SOUNDS"),
-            Row::action("High-Altitude Lift Boost")
-                .detail(st.climb_boost.label())
-                .description("Cycles climb thrust compensation above 700m (Normal 1x / Fast 2x / Stratosphere 3x)"),
-            Row::action("Climb +500m (Quick Boost)")
-                .detail("+500m")
-                .description("Instantly lifts your current aircraft +500m higher to fly past 850m"),
-        ];
-
-        Page::new(PAGE_MAIN, format!("Remove Flight Ceiling ({alt_hint})"), rows)
-    }
-
-    fn refresh(&self, g: &Game<'_>, menu: &mut Menu) {
-        let page = self.build_main(g);
-        if let Some(p) = menu.page_mut() {
-            p.set_rows(page.rows);
-        }
-    }
-}
-
-impl MenuHandler for CeilingMenu {
-    fn open(&mut self, g: &Game<'_>) -> Result<Page> {
-        Ok(self.build_main(g))
-    }
-
-    fn event(&mut self, g: &Game<'_>, menu: &mut Menu, event: Event) -> Result<()> {
-        match event {
-            Event::Toggled {
-                page: PAGE_MAIN,
-                row: ROW_TOGGLE_CEILING,
-                on,
-            } => {
-                {
-                    let mut st = self.state.borrow_mut();
-                    st.ceiling_removed = on;
-                    st.save(g);
-                }
-                sync_tasks(g, &self.state);
-                let _ = g.notify(if on {
-                    "Flight Ceiling: REMOVED"
-                } else {
-                    "Flight Ceiling: VANILLA (~850m)"
-                });
-            }
-            Event::Toggled {
-                page: PAGE_MAIN,
-                row: ROW_TOGGLE_HUD,
-                on,
-            } => {
-                {
-                    let mut st = self.state.borrow_mut();
-                    st.hud_enabled = on;
-                    st.save(g);
-                }
-                sync_tasks(g, &self.state);
-                let _ = g.notify(if on {
-                    "Altitude HUD: ON"
-                } else {
-                    "Altitude HUD: OFF"
-                });
-            }
-            Event::Toggled {
-                page: PAGE_MAIN,
-                row: ROW_HUD_VEHICLE_ONLY,
-                on,
-            } => {
-                {
-                    let mut st = self.state.borrow_mut();
-                    st.hud_vehicle_only = on;
-                    st.save(g);
-                }
-                let _ = g.notify(if on {
-                    "Altitude HUD: Vehicle only"
-                } else {
-                    "Altitude HUD: Always visible"
-                });
-            }
-            Event::Toggled {
-                page: PAGE_MAIN,
-                row: ROW_SILENCE_STALL,
-                on,
-            } => {
-                {
-                    let mut st = self.state.borrow_mut();
-                    st.silence_stall = on;
-                    st.save(g);
-                }
-                if !on {
-                    if let Ok(me) = g.player() {
-                        if let Ok(Some(v)) = me.vehicle() {
-                            if let Ok(h) = v.handle() {
-                                native_enable_stall_warning(g, h, true);
-                            }
-                        }
-                    }
-                }
-            }
-            Event::Selected {
-                page: PAGE_MAIN,
-                row: ROW_CLIMB_BOOST,
-            } => {
-                let label = {
-                    let mut st = self.state.borrow_mut();
-                    st.climb_boost = st.climb_boost.next();
-                    st.save(g);
-                    st.climb_boost.label()
-                };
-                let _ = g.notify(&format!("High-Altitude Lift Boost: {label}"));
-                self.refresh(g, menu);
-            }
-            Event::Selected {
-                page: PAGE_MAIN,
-                row: ROW_BOOST_500M,
-            } => {
-                let _ = boost_altitude_500m(g);
-                self.refresh(g, menu);
-            }
-            _ => {}
-        }
-        Ok(())
-    }
+    flight::sync_tasks(g, state);
+    g.notify(if on { on_msg } else { off_msg })
 }
 
 fn register(m: &mut Mod) {
     m.author("VIper").description(
-        "Removes GTA VI's aircraft flight ceiling with live MSL/AGL altitude HUD and F10 menu.",
+        "Aircraft Tools: no flight ceiling, altitude HUD, and a weaponized aircraft spawner.",
     );
 
     let state = Rc::new(RefCell::new(State::new()));
 
     let s_start = Rc::clone(&state);
     m.on_start(move |g| {
+        migrate(g);
         s_start.borrow_mut().load(g);
-        sync_tasks(g, &s_start);
-        viper::log!("remove-flight-ceiling v0.1.0 ready");
+        flight::sync_tasks(g, &s_start);
+        viper::log!("aircraft-tools v{} ready", env!("CARGO_PKG_VERSION"));
         Ok(())
     });
 
     let s_unload = Rc::clone(&state);
     m.on_unload(move |g| {
-        let (phys, hud, shown) = {
+        let tasks = {
             let mut st = s_unload.borrow_mut();
-            (
+            flight::hide_hud(g, &mut st);
+            [
                 st.physics_task.take(),
                 st.hud_task.take(),
-                core::mem::replace(&mut st.hud_shown, false),
-            )
+                st.auto_equip_task.take(),
+            ]
         };
-        if let Some(id) = phys {
+        for id in tasks.into_iter().flatten() {
             g.cancel(id);
         }
-        if let Some(id) = hud {
-            g.cancel(id);
-        }
-        if shown {
-            let _ = g.clear_help_text();
-        }
-        if let Ok(me) = g.player() {
-            if let Ok(Some(v)) = me.vehicle() {
-                if let Ok(h) = v.handle() {
-                    native_enable_stall_warning(g, h, true);
-                }
-            }
-        }
+        flight::restore_stall_warning(g);
         Ok(())
     });
 
     let s_toggle = Rc::clone(&state);
     m.action("toggle_flight_ceiling", Key::None, move |g| {
-        let on = {
-            let mut st = s_toggle.borrow_mut();
-            st.ceiling_removed = !st.ceiling_removed;
-            st.save(g);
-            st.ceiling_removed
-        };
-        sync_tasks(g, &s_toggle);
-        g.notify(if on {
-            "Flight Ceiling: REMOVED"
-        } else {
-            "Flight Ceiling: VANILLA"
-        })
+        toggle_feature(
+            g,
+            &s_toggle,
+            |st| {
+                st.ceiling_removed = !st.ceiling_removed;
+                st.ceiling_removed
+            },
+            "Flight Ceiling: REMOVED",
+            "Flight Ceiling: VANILLA",
+        )
     });
 
     let s_hud = Rc::clone(&state);
     m.action("toggle_altitude_hud", Key::None, move |g| {
-        let on = {
-            let mut st = s_hud.borrow_mut();
-            st.hud_enabled = !st.hud_enabled;
-            st.save(g);
-            st.hud_enabled
-        };
-        sync_tasks(g, &s_hud);
-        g.notify(if on {
-            "Altitude HUD: ON"
-        } else {
-            "Altitude HUD: OFF"
-        })
+        toggle_feature(
+            g,
+            &s_hud,
+            |st| {
+                st.hud_enabled = !st.hud_enabled;
+                st.hud_enabled
+            },
+            "Altitude HUD: ON",
+            "Altitude HUD: OFF",
+        )
     });
 
-    let s_menu = Rc::clone(&state);
-    m.menu(Key::F10, CeilingMenu { state: s_menu });
+    // One menu. F10 (`menu`, the key `remove-flight-ceiling` always used) opens it at the top;
+    // F9 (`weapons_menu`, the key `weaponized-aircraft` used) opens it on the weapons section.
+    m.menu(
+        Key::F10,
+        menu::ToolsMenu::new(Rc::clone(&state), menu::Root::Main),
+    );
+    m.named_menu(
+        "weapons_menu",
+        Key::F9,
+        menu::ToolsMenu::new(state, menu::Root::Weapons),
+    );
 }

@@ -1,0 +1,379 @@
+//! Flight Ceiling & Altitude HUD: lifts the ~850 m aircraft ceiling (lift decay, engine stall,
+//! downward clamp) and shows a live MSL / AGL / V/S altitude readout.
+
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use core::cell::RefCell;
+
+use viper::commands::Args;
+use viper::controls::{self, Control};
+use viper::{Flow, Game, Result, ScriptHandle, Vec3, Vehicle};
+
+use crate::{current_vehicle, State};
+
+// Verified GTA VI native hashes.
+const HASH_GET_ENTITY_HEIGHT_ABOVE_GROUND: u64 = 0x5F709C16F2C4A451; // (Entity, BOOL) -> float
+const HASH_ENABLE_STALL_WARNING_SOUNDS: u64 = 0x9808304D3EA6F829; // (Vehicle, BOOL) -> void
+const HASH_SET_VEHICLE_MAX_SPEED: u64 = 0xD264EE6C33562751; // (Vehicle, float) -> void
+const HASH_SET_ENTITY_MAX_SPEED: u64 = 0x92685101D5F8B3BF; // (Entity, float) -> void
+const HASH_SET_VEHICLE_ENGINE_ON: u64 = 0x3465D18749B305EB; // (Vehicle, BOOL, BOOL, BOOL) -> void
+const HASH_SET_VEHICLE_ENGINE_HEALTH: u64 = 0x74B9AB107423A466; // (Vehicle, float) -> void
+const HASH_GET_VEHICLE_ENGINE_HEALTH: u64 = 0xBC4DDF7E6F240053; // (Vehicle) -> float
+const HASH_SET_VEHICLE_UNDRIVEABLE: u64 = 0x8EC5D56B9177B454; // (Vehicle, BOOL) -> void
+
+// Controls used to read pilot climb / throttle intent above the vanilla ceiling.
+const CTRL_FLY_THROTTLE_UP: Control = Control::named("INPUT_VEH_FLY_THROTTLE_UP");
+const CTRL_FLY_PITCH_UD: Control = Control::named("INPUT_VEH_FLY_PITCH_UD");
+const CTRL_VEH_ACCELERATE: Control = Control::named("INPUT_VEH_ACCELERATE");
+const CTRL_VEH_HANDBRAKE: Control = Control::named("INPUT_VEH_HANDBRAKE");
+
+// Altitude thresholds (metres). Vanilla ceiling starts cutting lift / stalling around 800-850m.
+const CEILING_GUARD_Z: f32 = 700.0;
+const VANILLA_CEILING_Z: f32 = 850.0;
+const MAX_SAFE_SPEED: f32 = 285.0;
+
+const PHYSICS_TICK_MS: u64 = 16;
+const HUD_TICK_MS: u64 = 250;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ClimbBoost {
+    Normal = 0,
+    Fast = 1,
+    Stratosphere = 2,
+}
+
+impl ClimbBoost {
+    pub fn from_i64(v: i64) -> Self {
+        match v {
+            1 => Self::Fast,
+            2 => Self::Stratosphere,
+            _ => Self::Normal,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::Fast,
+            Self::Fast => Self::Stratosphere,
+            Self::Stratosphere => Self::Normal,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal (1x)",
+            Self::Fast => "Fast (2x)",
+            Self::Stratosphere => "Stratosphere (3x)",
+        }
+    }
+
+    fn multiplier(self) -> f32 {
+        match self {
+            Self::Normal => 1.0,
+            Self::Fast => 2.0,
+            Self::Stratosphere => 3.0,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native helpers
+// ---------------------------------------------------------------------------
+
+fn native_height_above_ground(g: &Game<'_>, h: ScriptHandle) -> Option<f32> {
+    let mut a = Args::new();
+    a.handle(h).bool(true);
+    // SAFETY: ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(Entity, BOOL) -> float
+    unsafe { g.call_by_hash(HASH_GET_ENTITY_HEIGHT_ABOVE_GROUND, &a, 1) }.map(|r| r.f32())
+}
+
+fn native_enable_stall_warning(g: &Game<'_>, h: ScriptHandle, enable: bool) {
+    let mut a = Args::new();
+    a.handle(h).bool(enable);
+    // SAFETY: AUDIO::ENABLE_STALL_WARNING_SOUNDS(Vehicle, BOOL) -> void
+    let _ = unsafe { g.call_by_hash(HASH_ENABLE_STALL_WARNING_SOUNDS, &a, 0) };
+}
+
+/// Turns the stall warning back on for the player's current vehicle.
+pub fn restore_stall_warning(g: &Game<'_>) {
+    if let Some(h) = current_vehicle(g).and_then(|v| v.handle().ok()) {
+        native_enable_stall_warning(g, h, true);
+    }
+}
+
+fn native_uncap_speed(g: &Game<'_>, h: ScriptHandle) {
+    let mut a = Args::new();
+    a.handle(h).f32(300.0);
+    // SAFETY: VEHICLE::SET_VEHICLE_MAX_SPEED(Vehicle, float) -> void
+    let _ = unsafe { g.call_by_hash(HASH_SET_VEHICLE_MAX_SPEED, &a, 0) };
+
+    let mut b = Args::new();
+    b.handle(h).f32(300.0);
+    // SAFETY: ENTITY::SET_ENTITY_MAX_SPEED(Entity, float) -> void
+    let _ = unsafe { g.call_by_hash(HASH_SET_ENTITY_MAX_SPEED, &b, 0) };
+}
+
+fn native_keep_engine_alive(g: &Game<'_>, h: ScriptHandle) {
+    let mut a = Args::new();
+    a.handle(h).bool(false);
+    // SAFETY: VEHICLE::SET_VEHICLE_UNDRIVEABLE(Vehicle, BOOL) -> void
+    let _ = unsafe { g.call_by_hash(HASH_SET_VEHICLE_UNDRIVEABLE, &a, 0) };
+
+    let mut b = Args::new();
+    b.handle(h).bool(true).bool(true).bool(false);
+    // SAFETY: VEHICLE::SET_VEHICLE_ENGINE_ON(Vehicle, BOOL, BOOL, BOOL) -> void
+    let _ = unsafe { g.call_by_hash(HASH_SET_VEHICLE_ENGINE_ON, &b, 0) };
+
+    // Prevent altitude stall damage from degrading engine health below 900.
+    let mut c = Args::new();
+    c.handle(h);
+    // SAFETY: VEHICLE::GET_VEHICLE_ENGINE_HEALTH(Vehicle) -> float
+    if let Some(res) = unsafe { g.call_by_hash(HASH_GET_VEHICLE_ENGINE_HEALTH, &c, 1) } {
+        let hp = res.f32();
+        if hp.is_finite() && hp < 900.0 {
+            let mut d = Args::new();
+            d.handle(h).f32(1000.0);
+            // SAFETY: VEHICLE::SET_VEHICLE_ENGINE_HEALTH(Vehicle, float) -> void
+            let _ = unsafe { g.call_by_hash(HASH_SET_VEHICLE_ENGINE_HEALTH, &d, 0) };
+        }
+    }
+}
+
+fn clamp_velocity(v: Vec3) -> Vec3 {
+    let len = v.length();
+    if len > MAX_SAFE_SPEED && len.is_finite() {
+        let inv = MAX_SAFE_SPEED / len;
+        Vec3::new(v.x * inv, v.y * inv, v.z * inv)
+    } else {
+        v
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ceiling bypass & altitude HUD loops
+// ---------------------------------------------------------------------------
+
+fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
+    let (enabled, silence_stall, boost) = {
+        let st = state.borrow();
+        (
+            st.flight_enabled && st.ceiling_removed,
+            st.silence_stall,
+            st.climb_boost,
+        )
+    };
+    if !enabled {
+        return Ok(Flow::Stop);
+    }
+
+    let Some(veh) = current_vehicle(g) else {
+        return Ok(Flow::Continue);
+    };
+    let Ok(pos) = veh.position() else {
+        return Ok(Flow::Continue);
+    };
+    if pos.z < CEILING_GUARD_Z {
+        return Ok(Flow::Continue);
+    }
+
+    if let Ok(h) = veh.handle() {
+        native_keep_engine_alive(g, h);
+        native_uncap_speed(g, h);
+        if silence_stall {
+            native_enable_stall_warning(g, h, false);
+        }
+    }
+
+    // Above 700m (and especially past the ~850m vanilla ceiling), counter the game's
+    // lift decay and downward ceiling clamping while respecting pilot throttle/pitch.
+    let Ok(mut vel) = veh.velocity() else {
+        return Ok(Flow::Continue);
+    };
+    let Ok([_right, fwd, up]) = veh.basis() else {
+        return Ok(Flow::Continue);
+    };
+
+    let throttle = controls::value(g, CTRL_FLY_THROTTLE_UP)
+        .max(controls::value(g, CTRL_VEH_ACCELERATE))
+        .max(if controls::pressed(g, controls::JUMP) {
+            1.0
+        } else {
+            0.0
+        })
+        .clamp(0.0, 1.0);
+    let pitch_input = controls::value(g, CTRL_FLY_PITCH_UD);
+    let handbrake = controls::pressed(g, CTRL_VEH_HANDBRAKE);
+
+    // Ramp compensation smoothly from 700m -> 850m+ so flying feels natural.
+    let zone_factor =
+        ((pos.z - CEILING_GUARD_Z) / (VANILLA_CEILING_Z - CEILING_GUARD_Z)).clamp(0.2, 1.0);
+    let mult = boost.multiplier();
+
+    let mut adjusted = false;
+
+    // 1. Counteract forced nose-down/sink ceiling push when aircraft is upright and throttled.
+    if throttle > 0.05 || fwd.z > 0.05 || handbrake {
+        let climb_drive =
+            (throttle * 0.7 + fwd.z.max(0.0) * 0.8 + if handbrake { 0.4 } else { 0.0 })
+                .clamp(0.0, 1.5);
+        // Apply upward lift along world Z and aircraft up/forward vectors to defeat ceiling drag.
+        let lift_z = (1.65 * climb_drive * zone_factor * mult).min(8.5);
+        let fwd_thrust = (0.75 * throttle * zone_factor * mult).min(4.5);
+
+        vel.x += fwd.x * fwd_thrust;
+        vel.y += fwd.y * fwd_thrust;
+        vel.z += lift_z + fwd.z * fwd_thrust + up.z.max(0.0) * (0.45 * zone_factor);
+
+        // If the game's ceiling limiter tried to clamp vertical velocity negative while climbing,
+        // restore a clean positive climb rate.
+        if (fwd.z > 0.08 || throttle > 0.45 || pitch_input < -0.15) && vel.z < 12.0 * mult {
+            vel.z = (vel.z + 2.5 * mult).min(45.0 * mult);
+        }
+        adjusted = true;
+    } else if pos.z >= VANILLA_CEILING_Z - 25.0 && vel.z < -2.0 && fwd.z >= -0.15 {
+        // Level flight above the ceiling: prevent sudden artificial gravity drop when cruising.
+        vel.z += 1.2 * zone_factor;
+        adjusted = true;
+    }
+
+    if adjusted {
+        let _ = veh.set_velocity(clamp_velocity(vel));
+    }
+
+    Ok(Flow::Continue)
+}
+
+fn format_altitude_hud(
+    g: &Game<'_>,
+    veh: Option<&Vehicle<'_>>,
+    ceiling_removed: bool,
+) -> Option<String> {
+    let me = g.player().ok()?;
+    let (pos, vel, handle) = if let Some(v) = veh {
+        (
+            v.position().ok()?,
+            v.velocity().unwrap_or(Vec3::ZERO),
+            v.handle().ok(),
+        )
+    } else {
+        (
+            me.position().ok()?,
+            me.velocity().unwrap_or(Vec3::ZERO),
+            me.handle().ok(),
+        )
+    };
+
+    let msl = pos.z;
+    let agl = handle
+        .and_then(|h| native_height_above_ground(g, h))
+        .filter(|v| v.is_finite())
+        .unwrap_or(msl);
+    let spd = vel.length() * 3.6; // km/h
+
+    let msl_i = msl as i32;
+    let agl_i = agl as i32;
+    let vs_i = vel.z as i32;
+    let spd_i = spd as i32;
+    let status = if ceiling_removed { "OFF" } else { "VANILLA" };
+
+    Some(format!(
+        "ALT: {msl_i}m MSL ({agl_i}m AGL) | V/S: {vs_i:+} m/s | {spd_i} km/h | CEILING: {status}"
+    ))
+}
+
+/// Clears the HUD line if this mod is showing one.
+pub fn hide_hud(g: &Game<'_>, st: &mut State) {
+    if st.hud_shown {
+        let _ = g.clear_help_text();
+        st.hud_shown = false;
+        st.last_hud_text.clear();
+    }
+}
+
+fn hud_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
+    let (hud_enabled, veh_only, ceiling_removed) = {
+        let st = state.borrow();
+        (
+            st.flight_enabled && st.hud_enabled,
+            st.hud_vehicle_only,
+            st.ceiling_removed,
+        )
+    };
+    if !hud_enabled {
+        hide_hud(g, &mut state.borrow_mut());
+        return Ok(Flow::Stop);
+    }
+
+    let veh = current_vehicle(g);
+    if veh_only && veh.is_none() {
+        hide_hud(g, &mut state.borrow_mut());
+        return Ok(Flow::Continue);
+    }
+
+    if let Some(line) = format_altitude_hud(g, veh.as_ref(), ceiling_removed) {
+        let mut st = state.borrow_mut();
+        st.hud_ticks = st.hud_ticks.saturating_add(1);
+        if line != st.last_hud_text || st.hud_ticks >= 20 {
+            st.hud_ticks = 0;
+            st.hud_shown = true;
+            let _ = g.clear_help_text();
+            let _ = g.help_text(&line, 6_000);
+            st.last_hud_text = line;
+        }
+    }
+
+    Ok(Flow::Continue)
+}
+
+/// Starts or stops the physics and HUD loops to match the settings.
+pub fn sync_tasks(g: &Game<'_>, state: &Rc<RefCell<State>>) {
+    let (want_phys, want_hud, old_phys, old_hud) = {
+        let mut st = state.borrow_mut();
+        let active = st.flight_enabled;
+        (
+            active && st.ceiling_removed,
+            active && st.hud_enabled,
+            st.physics_task.take(),
+            st.hud_task.take(),
+        )
+    };
+    if let Some(id) = old_phys {
+        g.cancel(id);
+    }
+    if let Some(id) = old_hud {
+        g.cancel(id);
+    }
+
+    if want_phys {
+        let s = Rc::clone(state);
+        let id = g.every(PHYSICS_TICK_MS, move |g| physics_tick(g, &s));
+        state.borrow_mut().physics_task = Some(id);
+    } else {
+        restore_stall_warning(g);
+    }
+
+    if want_hud {
+        let s = Rc::clone(state);
+        let id = g.every(HUD_TICK_MS, move |g| hud_tick(g, &s));
+        state.borrow_mut().hud_task = Some(id);
+    } else {
+        hide_hud(g, &mut state.borrow_mut());
+    }
+}
+
+/// Lifts the current vehicle 500 m straight up.
+pub fn boost_altitude_500m(g: &Game<'_>) -> Result<()> {
+    if let Some(veh) = current_vehicle(g) {
+        let pos = veh.position()?;
+        let target = Vec3::new(pos.x, pos.y, pos.z + 500.0);
+        veh.set_position(target)?;
+        if let Ok(h) = veh.handle() {
+            native_keep_engine_alive(g, h);
+        }
+        let _ = g.notify(&format!("Boosted aircraft to {:.0}m MSL", target.z));
+    } else {
+        let _ = g.notify("Enter an aircraft or vehicle first");
+    }
+    Ok(())
+}
