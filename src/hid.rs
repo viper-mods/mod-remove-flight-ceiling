@@ -1028,6 +1028,8 @@ mod imp {
         preparsed: *mut c_void,
         pending: Box<Pending>,
         poll_fails: u32,
+        /// Whether the current values were asked for once after opening (see [`seed`]).
+        seeded: bool,
         dev: Device,
     }
 
@@ -1243,6 +1245,7 @@ mod imp {
                 in_flight: false,
             }),
             poll_fails: 0,
+            seeded: false,
             dev: Device {
                 name: wide(&name),
                 maker: wide(&maker),
@@ -1376,6 +1379,42 @@ mod imp {
         }
     }
 
+    /// Right after opening: asks the device once for its current input report(s)
+    /// (`HidD_GetInputReport`, a GET_REPORT request; nothing is written). Sticks and throttles
+    /// such as the X56 send a report only when a control moves, so without this a device at rest
+    /// shows no values until it is touched. A device that refuses is simply read as it sends.
+    unsafe fn seed(a: &Api, o: &mut Open) {
+        o.seeded = true;
+        if o.sync == INVALID {
+            let null = core::ptr::null_mut();
+            o.sync = (a.create_file)(o.path.as_ptr(), GENERIC_READ, FILE_SHARE_READ_WRITE, null, OPEN_EXISTING, 0, null);
+            if o.sync == INVALID {
+                o.dev.note = format!("current values not asked (error {}): move a control", (a.last_error)());
+                return;
+            }
+        }
+        let mut ok = 0;
+        let mut err = 0;
+        let mut buf = vec![0u8; o.pending.buf.len()];
+        for id in o.dev.caps.report_ids() {
+            buf.iter_mut().for_each(|b| *b = 0);
+            buf[0] = id;
+            if (a.input_report)(o.sync, buf.as_mut_ptr(), buf.len() as u32) != 0 {
+                ok += 1;
+                let parser = HidParser { api: a, preparsed: o.preparsed };
+                decode(&mut o.dev.state, &parser, &buf);
+                o.dev.last_report = buf.iter().copied().take(64).collect();
+            } else {
+                err = (a.last_error)();
+            }
+        }
+        o.dev.note = if ok > 0 {
+            String::from("current values asked once: ok")
+        } else {
+            format!("current values not given (error {err}): values show once a control moves")
+        };
+    }
+
     /// Opens every HID game controller (closing what was open first).
     pub fn open() -> usize {
         let Some(a) = api() else { return 0 };
@@ -1415,7 +1454,12 @@ mod imp {
             for o in list.iter_mut() {
                 unsafe {
                     match o.dev.mode {
-                        ReadMode::Reports => poll_reports(a, o),
+                        ReadMode::Reports => {
+                            if !o.seeded {
+                                seed(a, o);
+                            }
+                            poll_reports(a, o)
+                        }
                         ReadMode::Polled => poll_get_report(a, o),
                         ReadMode::CapsOnly | ReadMode::Gone => {}
                     }

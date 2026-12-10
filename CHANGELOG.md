@@ -21,6 +21,11 @@
   beside it. Log Devices lists every HID interface (ids, collection, report sizes, axis count, and
   why it was or wasn't read, including open errors), with full caps for Logitech/Saitek
   interfaces; sticks and throttles with a non-standard top-level usage but real axes are read too.
+- **HOTAS Check shows the X56 at rest.** The X56 stick and throttle send input only when a control
+  moves, so a freshly opened device showed no values (bobinson's log: "reports 0" while the
+  DualSense, which streams, had 21). Each device is now asked once for its current values right
+  after it is opened (a read-only GET_REPORT), so the page and Log Devices show where every axis
+  sits before anything is touched.
 - VIper framework aa18256e (unchanged).
 
 ## v0.4.3
