@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.1
+
+- Menu works with a controller (hold L3+R3 to open; VIper framework aa18256e).
+
 ## v0.4.0
 
 - **Removed: Weaponized Aircraft.** At the request of the player who asked for it, the whole
