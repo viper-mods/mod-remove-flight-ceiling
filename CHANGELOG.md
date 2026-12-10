@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.3
+
+- Menu text fits on screen. Shorter rows: "Flight Ceiling & HUD", "This Aircraft (N items)",
+  "Mission Variants (N)", "Auto-Equip Mods on Spawn", "Dump Catalog to viper.log", "Equip All
+  Items" (count on the right) and "Slot N (on/total)". The weapons page is titled "Aircraft
+  Weapons", aircraft hashes move to the right of each row, and the details went into the row
+  descriptions. Aircraft names in titles are shortened by their real width.
+
 ## v0.2.2
 
 - Menu titles fit on screen again: the top page is "Aircraft Tools" (it showed "Aircraft Tools

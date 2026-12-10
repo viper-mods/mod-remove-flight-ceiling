@@ -69,12 +69,13 @@ impl ToolsMenu {
     }
 
     fn build_main(&self, g: &Game<'_>) -> Page {
-        // Page titles show about 20 characters: live values go in a row's detail instead.
+        // Titles fit about 440 px of 40 px bold (some 17 characters) and row labels about 270 px
+        // of 19 px text (some 28): live values go in a row's detail instead.
         Page::new(
             PAGE_MAIN,
             "Aircraft Tools",
             vec![
-                Row::submenu("Flight Ceiling & Altitude HUD")
+                Row::submenu("Flight Ceiling & HUD")
                     .detail(altitude_hint(g))
                     .description("No ~850m ceiling, no stalls, altitude readout, lift boost"),
                 Row::submenu("Weaponized Aircraft")
@@ -86,7 +87,7 @@ impl ToolsMenu {
     fn build_flight(&self, g: &Game<'_>) -> Page {
         let st = self.state.borrow();
         let mut rows = vec![
-            Row::toggle("Flight Ceiling & Altitude HUD", st.flight_enabled)
+            Row::toggle("Flight Ceiling & HUD", st.flight_enabled)
                 .description("Switches this whole section on or off"),
         ];
         if st.flight_enabled {
@@ -129,31 +130,26 @@ impl ToolsMenu {
                     "Priority Military Aircraft ({})",
                     st.priority_list.len()
                 )),
-                Row::submenu(format!("Current Aircraft Weapons & Mods ({target_hint})")),
+                Row::submenu(format!("This Aircraft ({target_hint})"))
+                    .description("Weapons and mods of the aircraft you're in or within 35 m of"),
                 Row::submenu(format!("All Other Aircraft ({})", st.other_list.len())),
-                Row::submenu(format!(
-                    "Unnamed / Mission Variants ({})",
-                    st.unnamed_list.len()
-                )),
-                Row::toggle("Auto-Equip All Custom Items on Spawn", st.auto_equip_all),
-                Row::action("Dump Aircraft Catalog & Target Items to viper.log"),
+                Row::submenu(format!("Mission Variants ({})", st.unnamed_list.len()))
+                    .description("Unnamed and mission-only aircraft"),
+                Row::toggle("Auto-Equip Mods on Spawn", st.auto_equip_all)
+                    .description("Equips all allowed weapons and mods on aircraft you spawn here"),
+                Row::action("Dump Catalog to viper.log")
+                    .description("Writes the aircraft catalog and the target aircraft's items to viper.log"),
             ]);
         }
-        Page::new(PAGE_WEAPONS, "Weaponized Aircraft", rows)
+        Page::new(PAGE_WEAPONS, "Aircraft Weapons", rows)
     }
 
     fn build_vehicle_page(&self, page_id: u32, title: &str, list: &[VehicleModel]) -> Page {
         let rows: Vec<Row> = if list.is_empty() {
-            vec![Row::action("No matching models found in catalog")]
+            vec![Row::action("No matching aircraft")]
         } else {
             list.iter()
-                .map(|vm| {
-                    Row::action(format!(
-                        "{}  [{:#010x}]",
-                        vm.label(),
-                        vm.model.hash() as u32
-                    ))
-                })
+                .map(|vm| Row::action(vm.label()).detail(format!("{:#010x}", vm.model.hash() as u32)))
                 .collect()
         };
         Page::new(page_id, title, rows)
@@ -167,9 +163,8 @@ impl ToolsMenu {
             return Page::new(
                 PAGE_CUSTOM,
                 "Weapons & Mods",
-                vec![Row::action(
-                    "Get in or stand within 35m of an aircraft first",
-                )],
+                vec![Row::action("Get near an aircraft first")
+                    .description("Get in an aircraft or stand within 35 m of one")],
             );
         };
 
@@ -179,11 +174,10 @@ impl ToolsMenu {
         slots.dedup();
 
         let mut rows = vec![
-            Row::action(format!(
-                "Equip ALL Allowed Items ({installed}/{} installed)",
-                items.len()
-            )),
-            Row::action("Remove ALL Custom Items"),
+            Row::action("Equip All Items")
+                .detail(format!("{installed}/{} on", items.len()))
+                .description("Installs every allowed weapon and mod on this aircraft"),
+            Row::action("Remove All Custom Items"),
         ];
         for &slot in &slots {
             let total_s = items.iter().filter(|i| i.slot == slot).count();
@@ -191,8 +185,8 @@ impl ToolsMenu {
                 .iter()
                 .filter(|i| i.slot == slot && i.installed)
                 .count();
-            rows.push(Row::submenu(format!(
-                "Slot {slot}  ({inst_s}/{total_s} installed)"
+            rows.push(Row::submenu(format!("Slot {slot} ({inst_s}/{total_s})")).description(format!(
+                "{inst_s} of {total_s} items in slot {slot} installed"
             )));
         }
         st.slot_list = slots;
@@ -427,16 +421,44 @@ impl ToolsMenu {
     }
 }
 
-/// Characters of a page title that fit on screen.
-const TITLE_CHARS: usize = 19;
+/// The menu draws a title in a 450 px box (40 px DejaVu Sans Bold) and clips what doesn't fit;
+/// 440 px leaves the text field's own margins.
+const TITLE_PX: u32 = 440;
+
+/// DejaVu Sans Bold advances for ' '..='~', in font units (2048 per em).
+const BOLD_ADVANCE: [u16; 95] = [
+    713, 934, 1067, 1716, 1425, 2052, 1786, 627, 936, 936, 1071, 1716, 778, 850, 778, 748,
+    1425, 1425, 1425, 1425, 1425, 1425, 1425, 1425, 1425, 1425, 819, 819, 1716, 1716, 1716, 1188,
+    2048, 1585, 1561, 1503, 1700, 1399, 1399, 1681, 1714, 762, 762, 1587, 1305, 2038, 1714, 1741,
+    1501, 1741, 1577, 1475, 1397, 1663, 1585, 2259, 1579, 1483, 1485, 936, 748, 936, 1716, 1024,
+    1024, 1382, 1466, 1214, 1466, 1389, 891, 1466, 1458, 702, 702, 1362, 702, 2134, 1458, 1407,
+    1466, 1466, 1010, 1219, 979, 1458, 1335, 1892, 1321, 1335, 1192, 1458, 748, 1458, 1716,
+];
+/// The width of `…` (and of anything outside ASCII, a safe guess), in font units.
+const BOLD_WIDE: u16 = 2048;
+
+/// The width of `s` as a 40 px bold title, in pixels.
+fn title_px(s: &str) -> u32 {
+    let units: u32 = s
+        .chars()
+        .map(|c| match c {
+            ' '..='~' => BOLD_ADVANCE[c as usize - 0x20] as u32,
+            _ => BOLD_WIDE as u32,
+        })
+        .sum();
+    units * 40 / 2048
+}
 
 /// `prefix` + `name`, with `name` shortened (and an ellipsis) so the whole fits in a title.
 fn short_title(prefix: &str, name: &str) -> String {
-    let room = TITLE_CHARS.saturating_sub(prefix.chars().count());
-    if name.chars().count() <= room {
-        return format!("{prefix}{name}");
+    let full = format!("{prefix}{name}");
+    if title_px(&full) <= TITLE_PX {
+        return full;
     }
-    let cut: String = name.chars().take(room.saturating_sub(1)).collect();
+    let mut cut: String = name.into();
+    while !cut.is_empty() && title_px(&format!("{prefix}{}\u{2026}", cut.trim_end())) > TITLE_PX {
+        cut.pop();
+    }
     format!("{prefix}{}\u{2026}", cut.trim_end())
 }
 
@@ -509,5 +531,25 @@ impl MenuHandler for ToolsMenu {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_fit_the_title_box() {
+        // Measured against the in-game clip: "Weaponized Aircraf" (442 px) fit, "...t" did not.
+        assert_eq!(title_px("Weaponized Aircraf"), 441);
+        assert!(title_px("Weaponized Aircraft") > TITLE_PX);
+        assert_eq!(short_title("Mods: ", "Buzzard"), "Mods: Buzzard");
+        for name in ["Buckingham Luxor Deluxe", "WWWWWWWWWWWWWWWWWWWW", "Mammatus Kite Variant"] {
+            let t = short_title("Mods: ", name);
+            assert!(t.ends_with('\u{2026}') && title_px(&t) <= TITLE_PX, "{t}");
+        }
+        for t in ["Aircraft Tools", "Ceiling & HUD", "Aircraft Weapons", "Weapons & Mods", "Military Aircraft", "All Other Aircraft", "Mission Variants"] {
+            assert!(title_px(t) <= TITLE_PX, "{t}");
+        }
     }
 }
