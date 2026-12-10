@@ -44,6 +44,112 @@ pub fn is_game_controller(usage_page: u16, usage: u16) -> bool {
     usage_page == PAGE_GENERIC && matches!(usage, USAGE_JOYSTICK | USAGE_GAMEPAD | USAGE_MULTI_AXIS)
 }
 
+/// A collection that is never opened for reading, whatever values it has: pointers, mice,
+/// keyboards, keypads, system controls, consumer controls (media keys) and digitizers.
+pub fn never_read(usage_page: u16, usage: u16) -> Option<&'static str> {
+    match (usage_page, usage) {
+        (PAGE_GENERIC, 0x01) => Some("pointer"),
+        (PAGE_GENERIC, 0x02) => Some("mouse"),
+        (PAGE_GENERIC, 0x06) => Some("keyboard"),
+        (PAGE_GENERIC, 0x07) => Some("keypad"),
+        (PAGE_GENERIC, 0x80) => Some("system control"),
+        (0x0C, _) => Some("consumer control"),
+        (0x0D, _) => Some("digitizer"),
+        _ => None,
+    }
+}
+
+/// How many distinct axes a device has: Generic Desktop X, Y, Z, Rx, Ry, Rz, Slider, Dial, Wheel
+/// (0x30..0x38) and any Simulation page usage (rudder, throttle, ...).
+pub fn axis_count(c: &DeviceCaps) -> usize {
+    let mut seen: Vec<(u16, u16)> = Vec::new();
+    for v in &c.values {
+        for u in v.usage_min..=v.usage_max.max(v.usage_min) {
+            let axis = (v.page == PAGE_GENERIC && (0x30..=0x38).contains(&u)) || v.page == PAGE_SIMULATION;
+            if axis && !seen.contains(&(v.page, u)) {
+                seen.push((v.page, u));
+            }
+        }
+    }
+    seen.len()
+}
+
+/// Whether a collection is read as a joystick, and why (or why not). A Generic Desktop joystick,
+/// gamepad or multi-axis controller always is; any other collection that has at least two axes is
+/// too (some sticks and throttles, such as the X56 halves, may report a vendor or blank top-level
+/// usage), except the kinds [`never_read`] lists.
+pub fn accept(c: &DeviceCaps) -> Result<&'static str, String> {
+    if is_game_controller(c.usage_page, c.usage) {
+        return Ok("game controller");
+    }
+    if let Some(kind) = never_read(c.usage_page, c.usage) {
+        return Err(format!("skipped: {kind}"));
+    }
+    match axis_count(c) {
+        n if n >= 2 => Ok("joystick-like (axes, non-standard usage)"),
+        n => Err(format!("skipped: {n} axis value(s), not a joystick")),
+    }
+}
+
+/// `vid_XXXX` / `pid_XXXX` from a HID device path (so interfaces that can't be opened still show
+/// whose they are).
+pub fn vid_pid_from_path(path: &str) -> (u16, u16) {
+    let low = path.to_ascii_lowercase();
+    let hex4 = |key: &str| {
+        low.find(key)
+            .and_then(|i| low.get(i + key.len()..i + key.len() + 4))
+            .and_then(|h| u16::from_str_radix(h, 16).ok())
+            .unwrap_or(0)
+    };
+    (hex4("vid_"), hex4("pid_"))
+}
+
+/// The part of a HID device path that names the interface and collection
+/// (`vid_0738&pid_2221&mi_00&col01`), without the instance id.
+pub fn path_tag(path: &str) -> String {
+    let low = path.to_ascii_lowercase();
+    let start = low.find("vid_").unwrap_or(0);
+    let rest = &low[start..];
+    let end = rest.find('#').unwrap_or(rest.len());
+    String::from(&rest[..end])
+}
+
+/// One HID interface the last scan saw, and what became of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Iface {
+    pub tag: String,
+    pub vid: u16,
+    pub pid: u16,
+    /// Its caps, when they could be read.
+    pub caps: Option<DeviceCaps>,
+    /// Whether it is on the HOTAS page.
+    pub accepted: bool,
+    /// What happened: "game controller", "skipped: keyboard", "probe open failed (error 5)", ...
+    pub verdict: String,
+}
+
+impl Iface {
+    /// One line for the log.
+    pub fn line(&self) -> String {
+        let caps = match &self.caps {
+            Some(c) => format!(
+                "collection {:02x}:{:02x} ({}) in {} out {} feat {} bytes, {} value caps ({} axes), {} button caps",
+                c.usage_page,
+                c.usage,
+                collection_name(c.usage_page, c.usage),
+                c.input_len,
+                c.output_len,
+                c.feature_len,
+                c.values.len(),
+                axis_count(c),
+                c.buttons.len()
+            ),
+            None => String::from("no caps"),
+        };
+        format!("{:04x}:{:04x} {} {}: {}", self.vid, self.pid, self.tag, caps, self.verdict)
+    }
+}
+
 /// What kind of controller the top-level collection says it is.
 pub fn collection_name(usage_page: u16, usage: u16) -> &'static str {
     match (usage_page, usage) {
@@ -667,25 +773,30 @@ pub enum Pick {
 
 /// Chooses a backend per device. winmm stays when it reads the device; a device winmm lists but
 /// maps nothing on is shown through HID instead (all HID collections with its vid:pid); HID game
-/// controllers winmm doesn't list at all are added at the end.
+/// controllers winmm doesn't list at all are added at the end. winmm may list one device twice
+/// (the X56 stick: an unmapped slot and a working one): an unmapped entry whose ids another,
+/// working winmm entry has is left out, so it never shows next to (or instead of) the working one.
 pub fn choose(winmm: &[(u16, u16, bool)], hid: &[(u16, u16)]) -> Vec<Pick> {
-    let mut used = vec![false; hid.len()];
+    let working: Vec<(u16, u16)> = winmm.iter().filter(|w| w.2).map(|w| (w.0, w.1)).collect();
+    // HID collections of a device winmm reads are covered by winmm.
+    let mut used: Vec<bool> = hid.iter().map(|h| *h != (0, 0) && working.contains(h)).collect();
     let mut out = Vec::new();
     for (i, &(vid, pid, mapped)) in winmm.iter().enumerate() {
-        let same: Vec<usize> = (0..hid.len()).filter(|&k| hid[k] == (vid, pid) && (vid, pid) != (0, 0)).collect();
         if mapped {
             out.push(Pick::Winmm(i));
-            for k in same {
-                used[k] = true;
-            }
-        } else {
-            let fresh: Vec<usize> = same.iter().copied().filter(|&k| !used[k]).collect();
-            // Nothing left with its vid:pid: unreadable, unless an identical device already
-            // brought its HID collections in.
-            if same.is_empty() {
-                out.push(Pick::Unreadable(i));
-            }
-            for k in fresh {
+            continue;
+        }
+        if (vid, pid) != (0, 0) && working.contains(&(vid, pid)) {
+            continue;
+        }
+        let same: Vec<usize> = (0..hid.len()).filter(|&k| hid[k] == (vid, pid) && (vid, pid) != (0, 0)).collect();
+        // Nothing with its vid:pid: unreadable, unless an identical device already brought its
+        // HID collections in.
+        if same.is_empty() {
+            out.push(Pick::Unreadable(i));
+        }
+        for k in same {
+            if !used[k] {
                 used[k] = true;
                 out.push(Pick::Hid(k));
             }
@@ -958,22 +1069,33 @@ mod imp {
 
     /// Single-threaded cell for the open devices: only VIper's home thread touches it (menu tick,
     /// menu events, unload); the flag catches re-entry instead of aliasing.
-    struct HomeCell {
+    struct HomeCell<T> {
         busy: AtomicBool,
-        v: UnsafeCell<Option<Vec<Open>>>,
+        v: UnsafeCell<T>,
     }
-    // SAFETY: see above; every access goes through `with`, which refuses re-entry.
-    unsafe impl Sync for HomeCell {}
-    static OPEN: HomeCell = HomeCell { busy: AtomicBool::new(false), v: UnsafeCell::new(None) };
+    // SAFETY: see above; every access goes through `use_cell`, which refuses re-entry.
+    unsafe impl<T> Sync for HomeCell<T> {}
+    static OPEN: HomeCell<Option<Vec<Open>>> = HomeCell { busy: AtomicBool::new(false), v: UnsafeCell::new(None) };
+    /// Every interface the last scan saw (for Log Devices and the HOTAS page).
+    static SCAN: HomeCell<Vec<Iface>> = HomeCell { busy: AtomicBool::new(false), v: UnsafeCell::new(Vec::new()) };
 
-    fn with<R>(f: impl FnOnce(&mut Option<Vec<Open>>) -> R) -> Option<R> {
-        if OPEN.busy.swap(true, Ordering::Acquire) {
+    fn use_cell<T, R>(cell: &HomeCell<T>, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        if cell.busy.swap(true, Ordering::Acquire) {
             return None;
         }
         // SAFETY: exclusive while `busy` is set.
-        let r = f(unsafe { &mut *OPEN.v.get() });
-        OPEN.busy.store(false, Ordering::Release);
+        let r = f(unsafe { &mut *cell.v.get() });
+        cell.busy.store(false, Ordering::Release);
         Some(r)
+    }
+
+    fn with<R>(f: impl FnOnce(&mut Option<Vec<Open>>) -> R) -> Option<R> {
+        use_cell(&OPEN, f)
+    }
+
+    /// Every HID interface the last scan saw and what became of it.
+    pub fn scan() -> Vec<Iface> {
+        use_cell(&SCAN, |v| v.clone()).unwrap_or_default()
     }
 
     fn wide(w: &[u16]) -> String {
@@ -1044,30 +1166,47 @@ mod imp {
         Some(DeviceCaps::from_raw(&c, &values, &buttons))
     }
 
-    /// Opens one HID interface if it is a game controller. The caps are read through a handle
-    /// with no access at all (any HID device allows that), so keyboards, mice and vendor devices
-    /// are never opened for reading; a game controller is then opened again for shared read.
-    unsafe fn open_one(a: &Api, path: &[u16]) -> Option<Open> {
+    /// Opens one HID interface if it is a joystick ([`accept`]). The caps are read through a
+    /// handle with no access at all (any HID device allows that), so keyboards, mice and vendor
+    /// devices are never opened for reading; a joystick is then opened again for shared read.
+    /// `info` records what happened, for the log.
+    unsafe fn open_one(a: &Api, path: &[u16], info: &mut Iface) -> Option<Open> {
         let null = core::ptr::null_mut();
+        let text = wide(path);
+        (info.vid, info.pid) = vid_pid_from_path(&text);
+        info.tag = path_tag(&text);
         let probe = (a.create_file)(path.as_ptr(), 0, FILE_SHARE_READ_WRITE, null, OPEN_EXISTING, 0, null);
         if probe == INVALID {
+            info.verdict = format!("probe open failed (error {})", (a.last_error)());
             return None;
+        }
+        let mut at = Attributes { size: core::mem::size_of::<Attributes>() as u32, ..Default::default() };
+        if (a.attributes)(probe, &mut at) != 0 {
+            (info.vid, info.pid) = (at.vid, at.pid);
         }
         let mut pp: *mut c_void = null;
         if (a.preparsed)(probe, &mut pp) == 0 || pp.is_null() {
+            info.verdict = format!("no preparsed data (error {})", (a.last_error)());
             (a.close)(probe);
             return None;
         }
-        let caps = match caps_of(a, pp) {
-            Some(c) if is_game_controller(c.usage_page, c.usage) => c,
-            _ => {
+        let Some(caps) = caps_of(a, pp) else {
+            info.verdict = String::from("HidP_GetCaps failed");
+            (a.free_preparsed)(pp);
+            (a.close)(probe);
+            return None;
+        };
+        info.caps = Some(caps.clone());
+        match accept(&caps) {
+            Ok(why) => info.verdict = String::from(why),
+            Err(why) => {
+                info.verdict = why;
                 (a.free_preparsed)(pp);
                 (a.close)(probe);
                 return None;
             }
-        };
-        let mut at = Attributes { size: core::mem::size_of::<Attributes>() as u32, ..Default::default() };
-        (a.attributes)(probe, &mut at);
+        }
+        info.accepted = true;
         let mut name = [0u16; 128];
         let mut maker = [0u16; 128];
         if (a.product)(probe, name.as_mut_ptr(), 256) == 0 {
@@ -1080,6 +1219,7 @@ mod imp {
         let h = (a.create_file)(path.as_ptr(), GENERIC_READ, FILE_SHARE_READ_WRITE, null, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, null);
         let (handle, event, mode, note) = if h == INVALID {
             let e = (a.last_error)();
+            info.verdict = format!("{}; read open failed (error {e}): caps only", info.verdict);
             (probe, null, ReadMode::CapsOnly, format!("no read access (error {e})"))
         } else {
             (a.close)(probe);
@@ -1245,7 +1385,16 @@ mod imp {
                     unsafe { close_one(a, o) };
                 }
             }
-            let list: Vec<Open> = unsafe { paths(a).iter().filter_map(|p| open_one(a, p)).collect() };
+            let mut seen = Vec::new();
+            let mut list = Vec::new();
+            for p in unsafe { paths(a) } {
+                let mut info = Iface::default();
+                if let Some(o) = unsafe { open_one(a, &p, &mut info) } {
+                    list.push(o);
+                }
+                seen.push(info);
+            }
+            use_cell(&SCAN, |v| *v = seen);
             let n = list.len();
             *slot = Some(list);
             n
@@ -1314,11 +1463,14 @@ mod imp {
     pub fn snapshot() -> Vec<Device> {
         Vec::new()
     }
+    pub fn scan() -> Vec<Iface> {
+        Vec::new()
+    }
     pub fn close() {}
 }
 
 #[allow(unused_imports)]
-pub use imp::{available, close, open, poll, snapshot};
+pub use imp::{available, close, open, poll, scan, snapshot};
 
 #[cfg(test)]
 mod tests {
@@ -1631,5 +1783,57 @@ mod tests {
         assert_eq!(choose(&[(0, 0, false)], &[(0, 0)]), [Pick::Unreadable(0), Pick::Hid(0)]);
         // Two identical unmapped devices: their HID collections are listed once.
         assert_eq!(choose(&[(1, 2, false), (1, 2, false)], &[(1, 2), (1, 2)]), [Pick::Hid(0), Pick::Hid(1)]);
+        // bobinson's second X56 log: winmm #0 stick unmapped, #2 throttle unmapped, #3 stick
+        // working, #5 DualSense; HID has the DualSense, the stick and the throttle. The stick shows
+        // once (winmm #3), the throttle through HID, the DualSense through winmm.
+        let winmm = [(0x0738, 0x2221, false), (0x0738, 0xa221, false), (0x0738, 0x2221, true), (0x054c, 0x0df2, true)];
+        let hid = [(0x054c, 0x0df2), (0x0738, 0x2221), (0x0738, 0xa221)];
+        assert_eq!(choose(&winmm, &hid), [Pick::Hid(2), Pick::Winmm(2), Pick::Winmm(3)]);
+        // Same, but HID doesn't see the stick: no "not readable" entry next to the working one.
+        assert_eq!(choose(&winmm, &hid[..1]), [Pick::Unreadable(1), Pick::Winmm(2), Pick::Winmm(3)]);
+    }
+
+    fn caps_with(page: u16, usage: u16, axes: &[u16]) -> DeviceCaps {
+        DeviceCaps {
+            usage_page: page,
+            usage,
+            values: axes.iter().map(|&u| vcap(1, PAGE_GENERIC, u, 16, 0, 65535)).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn accepts_standard_and_joystick_like_collections() {
+        assert!(accept(&caps_with(PAGE_GENERIC, USAGE_JOYSTICK, &[])).is_ok());
+        assert!(accept(&caps_with(PAGE_GENERIC, USAGE_GAMEPAD, &[0x30])).is_ok());
+        // A stick whose top-level usage is vendor-defined or blank, with X/Y: read.
+        assert!(accept(&caps_with(0xff00, 0x01, &[0x30, 0x31])).is_ok());
+        assert!(accept(&caps_with(PAGE_GENERIC, 0x00, &[0x30, 0x31, 0x35])).is_ok());
+        // A throttle with only a simulation-page throttle and a slider.
+        let mut t = caps_with(0xff00, 0x00, &[0x36]);
+        t.values.push(vcap(1, PAGE_SIMULATION, 0xbb, 16, 0, 1023));
+        assert!(accept(&t).is_ok());
+        // Mice, keyboards and consumer controls never, even with X/Y.
+        assert!(accept(&caps_with(PAGE_GENERIC, 0x02, &[0x30, 0x31])).is_err());
+        assert!(accept(&caps_with(PAGE_GENERIC, 0x06, &[])).is_err());
+        assert!(accept(&caps_with(0x0C, 0x01, &[0x30, 0x31])).is_err());
+        // A vendor collection with one value: not a joystick.
+        assert!(accept(&caps_with(0xff00, 0x01, &[0x30])).is_err());
+    }
+
+    #[test]
+    fn axis_count_counts_distinct_axes_in_ranges() {
+        let mut c = caps_with(0xff00, 0x01, &[0x30, 0x30]);
+        c.values.push(ValueCap { page: PAGE_GENERIC, is_range: true, usage_min: 0x33, usage_max: 0x35, ..Default::default() });
+        c.values.push(vcap(1, PAGE_GENERIC, USAGE_HAT, 4, 0, 7));
+        assert_eq!(axis_count(&c), 4);
+    }
+
+    #[test]
+    fn ids_and_tag_come_from_the_path() {
+        let p = "\\?\\HID#VID_0738&PID_2221&MI_00&Col02#8&2c3f1a&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        assert_eq!(vid_pid_from_path(p), (0x0738, 0x2221));
+        assert_eq!(path_tag(p), "vid_0738&pid_2221&mi_00&col02");
+        assert_eq!(vid_pid_from_path("\\?\\hid#something"), (0, 0));
     }
 }

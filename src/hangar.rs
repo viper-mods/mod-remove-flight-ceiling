@@ -43,6 +43,28 @@ const SPAWN_RADIUS_M: f32 = 150.0;
 const LEAVE_RADIUS_M: f32 = 300.0;
 /// A vehicle this close to a spot counts as standing on it.
 const ON_SPOT_M: f32 = 8.0;
+/// The spot blips' look: the objective marker with a green colour style, the combination
+/// Collectibles Highlighter shows on fixed points (0.4.1-0.4.3 used the plain location marker,
+/// which never showed on bobinson's map).
+const BLIP_KIND: BlipType = BlipType::OBJECTIVE;
+const BLIP_COLOUR: BlipType = BlipType::GREEN;
+/// How long after making the spot blips they are checked once (the game has applied their name
+/// and styles by then; the log shows them).
+const BLIP_CHECK_MS: u64 = 4000;
+/// How often making the blips may fail in a row before the tick stops trying this session.
+const BLIP_FAILS: u32 = 5;
+/// The player's access to an owned aircraft is logged once they come this close on foot.
+const NEAR_LOG_M: f32 = 15.0;
+/// While the player is on foot this close to an owned aircraft, the enter button is watched.
+const WATCH_RADIUS_M: f32 = 12.0;
+const WATCH_MS: u64 = 50;
+/// An enter press counts for an owned aircraft this close (and the nearest vehicle).
+const ASSIST_RADIUS_M: f32 = 6.0;
+/// After an enter press: how long the game gets to put the player in before it counts as refused.
+const ENTER_GRACE_MS: u64 = 4000;
+/// Seat-in attempts when the game refuses the door (it sometimes refuses a seat-in for a moment).
+const SEAT_TRIES: u32 = 6;
+const SEAT_RETRY_MS: u64 = 400;
 /// Most owned aircraft and spots kept.
 pub const MAX_OWNED: usize = 40;
 pub const MAX_SPOTS: usize = 60;
@@ -90,6 +112,14 @@ pub struct Hangar {
     /// Owned vehicles handed over to the player (checked again on each tick; a fresh spawn joins
     /// only once it is set up).
     handed: Vec<ScriptHandle>,
+    /// How often making the blips failed in a row (they are tried again on the tick, up to a cap).
+    blip_fails: u32,
+    /// Owned ids whose access was logged on this approach (cleared once the player walks away).
+    near_logged: Vec<u32>,
+    /// The fast task that watches the enter button while the player is next to an owned aircraft.
+    watch: Option<viper::TaskId>,
+    /// The enter button's state on the watch task's last run.
+    enter_down: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -730,40 +760,90 @@ pub fn clear_blips(g: &Game<'_>, state: &Rc<RefCell<State>>) {
 }
 
 pub fn refresh_blips(g: &Game<'_>, state: &Rc<RefCell<State>>) {
+    make_blips(g, state);
+}
+
+/// What the spot blips should show: position and name.
+fn blip_marks(state: &Rc<RefCell<State>>) -> Vec<(Vec3, String)> {
+    let st = state.borrow();
+    let hg = &st.hangar;
+    if !hg.enabled || !hg.blips_on {
+        return Vec::new();
+    }
+    hg.owned
+        .iter()
+        .filter_map(|o| hg.spot(o.spot?).map(|s| (s.at, format!("{} ({})", o.label, s.name))))
+        .collect()
+}
+
+fn make_blips(g: &Game<'_>, state: &Rc<RefCell<State>>) {
     clear_blips(g, state);
-    let marks: Vec<(Vec3, String)> = {
-        let st = state.borrow();
-        let hg = &st.hangar;
-        if !hg.enabled || !hg.blips_on {
-            return;
-        }
-        hg.owned
-            .iter()
-            .filter_map(|o| hg.spot(o.spot?).map(|s| (s.at, format!("{} ({})", o.label, s.name))))
-            .collect()
-    };
+    let marks = blip_marks(state);
+    if marks.is_empty() {
+        return;
+    }
+    // Before the player is in the world the map isn't up yet: the tick makes them later.
+    if g.player().and_then(|p| p.position()).is_err() {
+        viper::log!("aircraft-tools: spot blips wait until you're in the world");
+        return;
+    }
     let mut made = Vec::new();
+    let mut failed = false;
     for (at, name) in marks {
-        match g.add_blip(BlipType::LOCATION, at) {
+        match g.add_blip(BLIP_KIND, at) {
             Ok(b) => {
                 let _ = g.set_blip_name(b, &name);
-                // A plain location blip has no colour of its own; every blip that shows on the map
-                // in VIper's mods carries a colour style.
-                let _ = g.set_blip_style(b, BlipType::GREEN, true);
+                let _ = g.set_blip_style(b, BLIP_COLOUR, true);
                 viper::log!(
-                    "aircraft-tools: blip {} for {name} at ({:.1}, {:.1}, {:.1}): {:?}",
+                    "aircraft-tools: blip {} for {name} at ({:.1}, {:.1}, {:.1}), blips in use {:?}",
                     b.id(),
                     at.x,
                     at.y,
                     at.z,
-                    g.blip_info(b)
+                    g.blip_count()
                 );
                 made.push(b);
             }
-            Err(e) => viper::log!("aircraft-tools: no blip for {name}: {e}"),
+            Err(e) => {
+                failed = true;
+                viper::log!("aircraft-tools: no blip for {name}: {e}");
+            }
         }
     }
-    state.borrow_mut().hangar.blips = made;
+    {
+        let mut st = state.borrow_mut();
+        st.hangar.blip_fails = if failed { st.hangar.blip_fails + 1 } else { 0 };
+        st.hangar.blips = made.clone();
+    }
+    if made.is_empty() {
+        return;
+    }
+    // Once, a moment later: what the game holds for them (styles applied, still there). The
+    // framework's "applied" byte is 0 at rest (the game sets it only while it applies queued
+    // changes), so it says nothing about whether the blip shows.
+    let s = Rc::clone(state);
+    g.after(BLIP_CHECK_MS, move |g| {
+        check_blips(g, &s, &made);
+        Ok(())
+    });
+}
+
+fn check_blips(g: &Game<'_>, state: &Rc<RefCell<State>>, made: &[Blip]) {
+    // A newer refresh replaced these: that one checks its own.
+    if state.borrow().hangar.blips != made {
+        return;
+    }
+    for b in made {
+        let styles: Vec<String> = g.blip_styles(*b).iter().map(|t| format!("{:08x}", t.0)).collect();
+        let applied = g.blip_styles(*b).contains(&BLIP_COLOUR);
+        viper::log!(
+            "aircraft-tools: blip {} check: exists {}, styles [{}] (colour applied: {applied}), {:?}",
+            b.id(),
+            g.blip_exists(*b),
+            styles.join(" "),
+            g.blip_info(*b)
+        );
+    }
 }
 
 /// Starts or stops the spot tick to match the settings.
@@ -784,6 +864,7 @@ pub fn sync_task(g: &Game<'_>, state: &Rc<RefCell<State>>) {
         if let Some(id) = state.borrow_mut().hangar.task.take() {
             g.cancel(id);
         }
+        stop_watch(g, state);
     }
 }
 
@@ -847,15 +928,191 @@ pub fn tick(g: &Game<'_>, state: &Rc<RefCell<State>>) {
             secure(g, &v, "locked again");
         }
     }
-    // A spot blip the game dropped is put back.
-    let lost = {
+    // A spot blip the game dropped is put back; blips that waited for the world are made now.
+    let (lost, missing) = {
         let st = state.borrow();
         let hg = &st.hangar;
-        hg.blips_on && hg.blips.iter().any(|b| !g.blip_exists(*b))
+        let lost = hg.blips_on && hg.blips.iter().any(|b| !g.blip_exists(*b));
+        (lost, hg.blips_on && hg.blips.is_empty() && hg.blip_fails < BLIP_FAILS)
     };
     if lost {
         viper::log!("aircraft-tools: a spot blip was gone; putting the blips back");
         refresh_blips(g, state);
+    } else if missing && !blip_marks(state).is_empty() {
+        make_blips(g, state);
+    }
+    near_check(g, state, &me, here);
+}
+
+// ---------------------------------------------------------------------------
+// Getting in
+// ---------------------------------------------------------------------------
+
+/// The nearest owned aircraft out in the world within `radius` of `here`: (owned id, label,
+/// vehicle handle, distance).
+fn nearest_owned(g: &Game<'_>, state: &Rc<RefCell<State>>, here: Vec3, radius: f32) -> Option<(u32, String, ScriptHandle, f32)> {
+    let st = state.borrow();
+    let hg = &st.hangar;
+    hg.live
+        .iter()
+        .filter_map(|&(id, h)| {
+            let v = hg.live_vehicle(g, id)?;
+            let d = v.position().ok()?.distance(here);
+            (d <= radius).then(|| (id, hg.owned(id).map(|o| o.label.clone()).unwrap_or_default(), h, d))
+        })
+        .min_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(core::cmp::Ordering::Equal))
+}
+
+/// What the log says about the player's access to an aircraft.
+fn access_line(g: &Game<'_>, v: &Vehicle<'_>) -> String {
+    let flags = access(g, v)
+        .map(|(lock, stolen, drivable)| format!("lock {lock} ({}), stolen {stolen}, drivable {drivable}", lock_name(lock)))
+        .unwrap_or_else(|| String::from("access unreadable"));
+    let hp = v.health().map(|(hp, max)| format!("{hp:.0}/{max:.0}")).unwrap_or_else(|_| String::from("?"));
+    format!("{flags}, health {hp}, handle {:?}", v.handle().ok())
+}
+
+fn lock_name(lock: i32) -> &'static str {
+    match lock {
+        0 => "none",
+        1 => "unlocked",
+        2 => "locked",
+        3 => "locked out player only",
+        4 => "locked player inside",
+        5 => "locked initially",
+        6 => "force shut doors",
+        7 => "can be broken into",
+        8 => "can be broken into persist",
+        9 => "skip get-in",
+        10 => "cannot enter",
+        _ => "other",
+    }
+}
+
+/// On each tick: logs the access state once per approach, and runs the enter watch while the
+/// player is on foot next to an owned aircraft.
+fn near_check(g: &Game<'_>, state: &Rc<RefCell<State>>, me: &viper::Ped<'_>, here: Vec3) {
+    let on_foot = matches!(me.vehicle(), Ok(None));
+    let near = if on_foot { nearest_owned(g, state, here, NEAR_LOG_M) } else { None };
+    match &near {
+        Some((id, label, h, d)) => {
+            let first = !state.borrow().hangar.near_logged.contains(id);
+            if first {
+                state.borrow_mut().hangar.near_logged.push(*id);
+                if let Some(v) = g.vehicle_from_handle(*h) {
+                    viper::log!("aircraft-tools: you're {d:.0} m from {label}: {}", access_line(g, &v));
+                }
+            }
+        }
+        None => state.borrow_mut().hangar.near_logged.clear(),
+    }
+    let want_watch = near.as_ref().is_some_and(|n| n.3 <= WATCH_RADIUS_M);
+    let have = state.borrow().hangar.watch.is_some();
+    if want_watch && !have {
+        let s = Rc::clone(state);
+        let id = g.every(WATCH_MS, move |g| {
+            watch_enter(g, &s);
+            Ok(Flow::Continue)
+        });
+        let mut st = state.borrow_mut();
+        st.hangar.watch = Some(id);
+        st.hangar.enter_down = false;
+    } else if !want_watch && have {
+        stop_watch(g, state);
+    }
+}
+
+fn stop_watch(g: &Game<'_>, state: &Rc<RefCell<State>>) {
+    if let Some(id) = state.borrow_mut().hangar.watch.take() {
+        g.cancel(id);
+    }
+}
+
+/// The fast part: an enter press next to an owned aircraft is followed up.
+fn watch_enter(g: &Game<'_>, state: &Rc<RefCell<State>>) {
+    let down = viper::controls::pressed(g, viper::controls::ENTER) || viper::controls::just_pressed(g, viper::controls::ENTER);
+    let was = core::mem::replace(&mut state.borrow_mut().hangar.enter_down, down);
+    if !down || was {
+        return;
+    }
+    let Ok(me) = g.player() else { return };
+    if !matches!(me.vehicle(), Ok(None)) {
+        return;
+    }
+    let Ok(here) = me.position() else { return };
+    let Some((id, label, h, d)) = nearest_owned(g, state, here, ASSIST_RADIUS_M) else { return };
+    // Another vehicle closer than the aircraft: the press is for that one.
+    let closer = g
+        .nearby_vehicles(d + 0.5)
+        .unwrap_or_default()
+        .iter()
+        .any(|v| v.handle().ok() != Some(h) && v.position().is_ok_and(|p| p.distance(here) + 0.5 < d));
+    if closer {
+        return;
+    }
+    let Some(v) = g.vehicle_from_handle(h) else { return };
+    viper::log!("aircraft-tools: enter pressed {d:.1} m from {label}: {}", access_line(g, &v));
+    let s = Rc::clone(state);
+    g.after(ENTER_GRACE_MS, move |g| {
+        let me = g.player()?;
+        if let Some(now) = me.vehicle()? {
+            let ours = now.handle().ok() == Some(h);
+            viper::log!("aircraft-tools: in a vehicle after the enter press ({})", if ours { "the aircraft" } else { "another one" });
+            return Ok(());
+        }
+        let Some(v) = g.vehicle_from_handle(h) else { return Ok(()) };
+        let near = v.position().is_ok_and(|p| me.position().is_ok_and(|m| m.distance(p) <= ASSIST_RADIUS_M + 2.0));
+        viper::log!("aircraft-tools: still on foot {} s after the enter press: the game kept you out of {label}: {}", ENTER_GRACE_MS / 1000, access_line(g, &v));
+        if near {
+            get_in_vehicle(g, &s, id, h, "enter refused");
+        }
+        Ok(())
+    });
+}
+
+/// Puts the player in the pilot's seat of an owned aircraft that is out in the world (menu: Get
+/// In). Returns whether it was there to get into.
+pub fn get_in(g: &Game<'_>, state: &Rc<RefCell<State>>, id: u32) -> bool {
+    let h = state.borrow().hangar.live.iter().find(|(i, _)| *i == id).map(|(_, h)| *h);
+    match h.filter(|_| state.borrow().hangar.live_vehicle(g, id).is_some()) {
+        Some(h) => {
+            get_in_vehicle(g, state, id, h, "menu");
+            true
+        }
+        None => false,
+    }
+}
+
+fn get_in_vehicle(g: &Game<'_>, state: &Rc<RefCell<State>>, id: u32, h: ScriptHandle, why: &str) {
+    if let Some(v) = g.vehicle_from_handle(h) {
+        hand_over(g, state, &v, why);
+    }
+    // A pending walk-in task would take the player straight back out of the seat.
+    if let Ok(me) = g.player() {
+        let _ = me.clear_tasks();
+    }
+    seat_pilot(g, id, h, 0);
+}
+
+fn seat_pilot(g: &Game<'_>, id: u32, h: ScriptHandle, attempt: u32) {
+    let Some(v) = g.vehicle_from_handle(h) else { return };
+    let Ok(me) = g.player() else { return };
+    if me.vehicle().ok().flatten().is_some_and(|x| x.handle().ok() == Some(h)) {
+        return;
+    }
+    let r = me.enter(&v);
+    viper::log!("aircraft-tools: seating you in #{id} (try {}): {r:?}", attempt + 1);
+    match r {
+        Ok(()) => {}
+        Err(_) if attempt + 1 < SEAT_TRIES => {
+            g.after(SEAT_RETRY_MS, move |g| {
+                seat_pilot(g, id, h, attempt + 1);
+                Ok(())
+            });
+        }
+        Err(e) => {
+            let _ = g.notify(&format!("Couldn't get you in: {e}"));
+        }
     }
 }
 
@@ -925,6 +1182,7 @@ pub fn shutdown(g: &Game<'_>, state: &Rc<RefCell<State>>) {
     if let Some(id) = state.borrow_mut().hangar.task.take() {
         g.cancel(id);
     }
+    stop_watch(g, state);
     clear_blips(g, state);
 }
 

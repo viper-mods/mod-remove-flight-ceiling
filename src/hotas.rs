@@ -415,6 +415,9 @@ pub fn log_devices() -> usize {
 
 /// Opens every HID game controller again (read-only, shared), reads what they sent and logs their
 /// full caps and current values. Returns how many there are.
+/// The vendor id of Saitek (now Logitech) sticks and throttles such as the X56.
+const SAITEK_VID: u16 = 0x0738;
+
 fn log_hid() -> usize {
     if !hid::available() {
         viper::log!("  HID: hid.dll/setupapi.dll not available");
@@ -422,7 +425,22 @@ fn log_hid() -> usize {
     }
     let n = hid::open();
     let devs = hid::poll();
-    viper::log!("  HID: {n} game controller(s) (joystick, gamepad, multi-axis)");
+    let scan = hid::scan();
+    viper::log!("  HID: {} interface(s) present, {n} read as joysticks", scan.len());
+    for (i, f) in scan.iter().enumerate() {
+        viper::log!("  HID iface {i}: {}", f.line());
+        // Logitech/Saitek (the X56 halves) that were left out: their full caps, to see why.
+        if f.vid == SAITEK_VID && !f.accepted {
+            if let Some(c) = &f.caps {
+                for line in hid::caps_lines(c) {
+                    viper::log!("     {line}");
+                }
+            }
+        }
+    }
+    if !scan.iter().any(|f| f.vid == SAITEK_VID) {
+        viper::log!("  HID: no interface with vid {SAITEK_VID:04x} (Logitech/Saitek X56) in the HID list");
+    }
     for (i, d) in devs.iter().enumerate() {
         viper::log!(
             "  HID #{i} '{}' maker '{}' vid={:04x} pid={:04x} version={:04x} read: {}{}",

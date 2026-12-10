@@ -46,10 +46,11 @@ const ROW_BLIPS: usize = 4;
 const ROW_FIRST_OWNED: usize = 5;
 
 // One owned aircraft.
-const ROW_SEND_TO_SPOT: usize = 0;
-const ROW_ASSIGN_SPOT: usize = 1;
-const ROW_MARK_MAP: usize = 2;
-const ROW_UNREGISTER: usize = 3;
+const ROW_GET_IN: usize = 0;
+const ROW_SEND_TO_SPOT: usize = 1;
+const ROW_ASSIGN_SPOT: usize = 2;
+const ROW_MARK_MAP: usize = 3;
+const ROW_UNREGISTER: usize = 4;
 
 // One parking spot.
 const ROW_SPOT_WAYPOINT: usize = 0;
@@ -201,6 +202,9 @@ impl ToolsMenu {
             PAGE_OWNED,
             short_title("", &o.label),
             vec![
+                Row::action("Get In")
+                    .detail(where_now)
+                    .description("Puts you in the pilot's seat (when it is out, near its spot)"),
                 Row::action("Send to Its Spot")
                     .detail(short(&hg.spot_name(o.spot), 12))
                     .description("Puts it back on its spot (with you, if you're in it)"),
@@ -293,9 +297,15 @@ impl ToolsMenu {
                         r.vid_pid.0,
                         r.vid_pid.1
                     )));
-                    rows.push(Row::action("  Not readable yet").detail("0 axes").description(
-                        "Windows' old joystick API lists this device but reads nothing from it, and no HID game controller matches it. Use Log Devices and send viper.log",
-                    ));
+                    let seen: Vec<hid::Iface> =
+                        hid::scan().into_iter().filter(|f| (f.vid, f.pid) == r.vid_pid).collect();
+                    let why = match seen.first() {
+                        None => String::from("Windows' HID list has no interface with these ids"),
+                        Some(f) => format!("HID: {} interface(s), first: {}", seen.len(), f.verdict),
+                    };
+                    rows.push(Row::action("  Not readable yet").detail("0 axes").description(format!(
+                        "Windows' old joystick API lists this device but reads nothing from it. {why}. Use Log Devices and send viper.log",
+                    )));
                 }
             }
         }
@@ -435,6 +445,13 @@ impl ToolsMenu {
     fn owned_event(&mut self, g: &Game<'_>, menu: &mut Menu, row: usize) {
         let id = self.open_owned;
         match row {
+            ROW_GET_IN => {
+                if hangar::get_in(g, &self.state, id) {
+                    menu.close();
+                } else {
+                    let _ = g.notify("It isn't out: go to its spot (it appears within 150 m) or use Send to Its Spot");
+                }
+            }
             ROW_SEND_TO_SPOT => hangar::send_to_spot(g, &self.state, id),
             ROW_ASSIGN_SPOT => {
                 self.spot_mode = SpotMode::Assign(id);

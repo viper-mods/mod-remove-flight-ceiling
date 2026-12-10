@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.4.4
+
+- **My Hangar: Get In.** Each owned aircraft's page has a Get In row that puts you in the pilot's
+  seat when the aircraft is out (near its spot). Also automatic: if you press Enter next to your
+  aircraft and the game still keeps you out after 4 seconds, the mod hands it over again and
+  seats you. Tested on a headless game: Enter press seen, aircraft unlocked/not stolen/drivable,
+  then seated at the controls.
+- **Entry diagnostics.** The log now writes the aircraft's door lock (with its name), stolen flag,
+  drivable flag and health when you walk up to it and when you press Enter next to it, plus
+  whether you ended up inside. The earlier logs never had you near the aircraft, so they could
+  not say why the game refused the door.
+- **Spot blips: the objective marker** (green), the look Collectibles Highlighter uses on fixed
+  points, instead of the plain location marker that never showed on the map. They are made once
+  you are in the world (not while the game is still loading), and a check a few seconds later logs
+  that the game applied their name and colour. The "applied: false" in 0.4.3's log was not the
+  cause: that byte is 0 at rest in the game.
+- **HOTAS Check:** a device that Windows' old joystick API lists twice (the X56 stick: one empty
+  slot and one working one) shows once, through the working slot, with no "Not readable yet" row
+  beside it. Log Devices lists every HID interface (ids, collection, report sizes, axis count, and
+  why it was or wasn't read, including open errors), with full caps for Logitech/Saitek
+  interfaces; sticks and throttles with a non-standard top-level usage but real axes are read too.
+- VIper framework aa18256e (unchanged).
+
 ## v0.4.3
 
 - **HOTAS Check reads HID devices directly.** Sticks and throttles that Windows' old joystick API
