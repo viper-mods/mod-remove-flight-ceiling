@@ -106,6 +106,7 @@ impl State {
         let _ = s.set(K_BOOST, self.climb_boost as i64);
         let _ = s.set(hangar::K_ENABLED, self.hangar.enabled);
         let _ = s.set(hangar::K_BLIPS, self.hangar.blips_on);
+        let _ = s.set(hangar::K_AUTO_GET_IN, self.hangar.auto_get_in);
     }
 }
 

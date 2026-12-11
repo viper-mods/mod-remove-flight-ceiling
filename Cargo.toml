@@ -1,7 +1,7 @@
 [package]
 name = "viper-remove-flight-ceiling"
 description = "Aircraft Tools: no flight ceiling, altitude HUD, owned aircraft with parking spots, and a HOTAS check in one menu."
-version = "0.4.5"
+version = "0.4.6"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
@@ -13,7 +13,7 @@ name = "viper_remove_flight_ceiling"
 crate-type = ["cdylib"]
 
 [dependencies]
-viper = { git = "https://github.com/viper-community/viper", rev = "707533a13b7d2d2ee6480016134fae0493773d65" }
+viper = { git = "https://github.com/viper-community/viper", rev = "27f54c2bfbe8e086569435fc6481e9ea4bbe62a0" }
 
 [profile.dev]
 panic = "abort"

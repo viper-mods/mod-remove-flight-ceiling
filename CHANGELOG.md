@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.4.6
+
+- **Enter/Triangle gets you into your aircraft, every time.** Why the game kept refusing: it never
+  even starts its own "get in" for a helicopter spawned by a mod. Tested on a real game at the
+  Sundown airfield spot: a Volatus spawned through VIper got no reaction in 6 of 6 Enter presses
+  next to it, while the same Volatus made by the game itself, and a car spawned through VIper, were
+  entered at the first press. Door lock, stolen flag and ownership were never the cause (all were
+  already right in your log). Until VIper's spawning is fixed for aircraft, the mod answers the
+  press itself: Enter at the door of an aircraft it put on its spot seats you at the controls at
+  once. For an aircraft the game made, the game gets 4 seconds first, as before.
+- **No more getting put in by surprise.** 0.4.5 took any Enter press within 6 m as an attempt to get
+  in (including one still held from getting out, or one meant for something else nearby). A press
+  now counts only when you are within 4.5 m of the aircraft, your camera and your character are
+  turned towards it, no other vehicle is nearer, and at least 2 seconds have passed since you got
+  out or walked up. Before seating you the mod checks again that you are still standing there, so
+  walking off cancels it. Every press is logged with why it did or didn't count.
+- **My Hangar > Enter Button Gets You In** (on by default) switches this off; **Get In** on each
+  aircraft's page always works.
+- **HOTAS Check > Log Devices records for 5 seconds.** Move every axis, button and hat while it
+  records; the log then lists each device's report count and how far every axis moved. Why your
+  0.4.5 log showed "reports 0" for both X-56 halves: Log Devices closed and reopened every device and
+  read it the same instant. The X-56 sends a report only when a control moves, so a device opened a
+  moment earlier had nothing to show, whatever you did before. The DualSense sends all the time,
+  which is why it had values. Devices that are already open (the HOTAS page) are no longer reopened.
+  The "current values not given (error 31)" note is only the one-time request for starting values;
+  live reading is the continuous input-report read, as before.
+- VIper framework 27f54c2b (controller menus open on an L3 + R3 hold; a tap stays the game's own).
+
 ## v0.4.5
 
 - **Controller menus work alongside every other mod**: **L3 + R3** opens the newest mod's "VIper Mods" picker even when older mods are installed, and while any mod menu is open the game gets no controller or menu-key input at all (B no longer punches, D-pad up no longer opens the phone) until you let go of the buttons. Native DualSense under every runtime, LARP included (VIper 707533a1).

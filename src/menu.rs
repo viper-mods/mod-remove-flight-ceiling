@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use viper::menu::{Event, Input, Menu, MenuHandler, Page, Row};
-use viper::{Game, Result};
+use viper::{Flow, Game, Result};
 
 use crate::{current_vehicle, flight, hangar, hid, hotas, with_target_vehicle, State};
 
@@ -43,7 +43,8 @@ const ROW_REGISTER: usize = 1;
 const ROW_PARK_HERE: usize = 2;
 const ROW_SPOTS: usize = 3;
 const ROW_BLIPS: usize = 4;
-const ROW_FIRST_OWNED: usize = 5;
+const ROW_AUTO_GET_IN: usize = 5;
+const ROW_FIRST_OWNED: usize = 6;
 
 // One owned aircraft.
 const ROW_GET_IN: usize = 0;
@@ -59,6 +60,9 @@ const ROW_SPOT_DELETE: usize = 2;
 
 // HOTAS Check.
 const ROW_HOTAS_LOG: usize = 0;
+/// Log Devices records this long, reading every device this often, before it writes the log.
+const LOG_RECORD_MS: u64 = 5000;
+const LOG_POLL_MS: u64 = 50;
 /// How often the HOTAS page refreshes its readout.
 const HOTAS_REFRESH_MS: u64 = 100;
 
@@ -168,6 +172,8 @@ impl ToolsMenu {
                     .description("Rename, delete or find your parking spots"),
                 Row::toggle("Map Blips for Spots", hg.blips_on)
                     .description("Shows each parked aircraft's spot on the map"),
+                Row::toggle("Enter Button Gets You In", hg.auto_get_in)
+                    .description("Enter/Triangle at your aircraft's door, facing it, seats you"),
             ]);
             if hg.owned.is_empty() {
                 rows.push(Row::action("No aircraft yet").description(
@@ -268,7 +274,7 @@ impl ToolsMenu {
 
     fn hotas_rows() -> Vec<Row> {
         let mut rows = vec![Row::action("Log Devices to viper.log")
-            .description("Writes each device's name, ids, axes, buttons and full HID caps to viper.log")];
+            .description("Records 5 s while you move every control, then writes it all to viper.log")];
         let winmm_ok = hotas::available();
         let winmm = if winmm_ok { hotas::read_all() } else { Vec::new() };
         let devs = hid::poll();
@@ -415,6 +421,9 @@ impl ToolsMenu {
             (ROW_BLIPS, Some(on)) => {
                 self.set(g, |st| st.hangar.blips_on = on);
                 hangar::refresh_blips(g, &self.state);
+            }
+            (ROW_AUTO_GET_IN, Some(on)) => {
+                self.set(g, |st| st.hangar.auto_get_in = on);
             }
             (ROW_REGISTER, None) => {
                 hangar::register_target(g, &self.state);
@@ -673,8 +682,26 @@ impl MenuHandler for ToolsMenu {
             Event::Selected { page: PAGE_SPOTS, row } => self.spots_event(g, menu, row),
             Event::Selected { page: PAGE_SPOT, row } => self.spot_event(g, menu, row),
             Event::Selected { page: PAGE_HOTAS, row: ROW_HOTAS_LOG } => {
-                let n = hotas::log_devices();
-                let _ = g.notify(&format!("Logged {n} device(s) to viper.log"));
+                // Record first: the devices stay open and are read continuously for a few seconds
+                // while every control is moved, then the log has what each one sent.
+                if !hid::is_open() {
+                    hid::open();
+                }
+                let _ = g.notify(&format!(
+                    "Recording {} s: move every axis, button and hat on each device now",
+                    LOG_RECORD_MS / 1000
+                ));
+                let mut left = LOG_RECORD_MS / LOG_POLL_MS;
+                g.every(LOG_POLL_MS, move |g| {
+                    hid::poll();
+                    left = left.saturating_sub(1);
+                    if left > 0 {
+                        return Ok(Flow::Continue);
+                    }
+                    let n = hotas::log_devices();
+                    let _ = g.notify(&format!("Logged {n} device(s) to viper.log"));
+                    Ok(Flow::Stop)
+                });
             }
             Event::Selected {
                 page: PAGE_FLIGHT,

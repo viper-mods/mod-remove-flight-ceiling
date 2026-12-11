@@ -439,6 +439,9 @@ pub struct Axis {
     /// Latest value in `min..=max` (sign-extended); 0 until a report carried it.
     pub value: i32,
     pub seen: bool,
+    /// The lowest and highest value reports carried since the device was opened (Log Devices
+    /// shows how far each control was moved while it recorded).
+    pub travel: Option<(i32, i32)>,
 }
 
 impl Axis {
@@ -507,6 +510,7 @@ impl State {
                         bit_size: v.bit_size,
                         value: 0,
                         seen: false,
+                        travel: None,
                     });
                 }
             }
@@ -569,6 +573,10 @@ pub fn decode(state: &mut State, parser: &impl Parser, report: &[u8]) {
             Ok(raw) => {
                 a.value = raw_to_value(raw, &cap);
                 a.seen = true;
+                a.travel = Some(match a.travel {
+                    Some((lo, hi)) => (lo.min(a.value), hi.max(a.value)),
+                    None => (a.value, a.value),
+                });
             }
             Err(HIDP_STATUS_INCOMPATIBLE_REPORT_ID) => {}
             Err(e) => state.last_error = Some(e),
@@ -681,6 +689,20 @@ pub fn axes_line(axes: &[Axis]) -> String {
         return String::from("none");
     }
     axes.iter().map(|a| format!("{}{}", a.name(), axis_value(a))).collect::<Vec<_>>().join(" ")
+}
+
+/// The range each axis moved through since the device was opened, as `X 0..65535`; `none` when
+/// no report carried a value.
+pub fn travel_line(axes: &[Axis]) -> String {
+    let v: Vec<String> = axes
+        .iter()
+        .filter_map(|a| a.travel.map(|(lo, hi)| format!("{} {lo}..{hi}", a.name())))
+        .collect();
+    if v.is_empty() {
+        String::from("none")
+    } else {
+        v.join(" ")
+    }
 }
 
 /// Hats as `45` / `centred`, space separated.
@@ -1441,6 +1463,11 @@ mod imp {
         .unwrap_or(0)
     }
 
+    /// Whether the devices are open (reads keep their reports and the travel seen so far).
+    pub fn is_open() -> bool {
+        with(|slot| slot.is_some()).unwrap_or(false)
+    }
+
     /// Reads what the open devices sent since the last call and returns their state. Opens them
     /// first if nothing is open.
     pub fn poll() -> Vec<Device> {
@@ -1501,6 +1528,9 @@ mod imp {
     pub fn open() -> usize {
         0
     }
+    pub fn is_open() -> bool {
+        false
+    }
     pub fn poll() -> Vec<Device> {
         Vec::new()
     }
@@ -1514,11 +1544,20 @@ mod imp {
 }
 
 #[allow(unused_imports)]
-pub use imp::{available, close, open, poll, scan, snapshot};
+pub use imp::{available, close, is_open, open, poll, scan, snapshot};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn travel_shows_how_far_each_axis_moved() {
+        let mut a = Axis { min: 0, max: 65535, ..Default::default() };
+        assert_eq!(travel_line(core::slice::from_ref(&a)), "none");
+        a.travel = Some((120, 64000));
+        let line = travel_line(core::slice::from_ref(&a));
+        assert!(line.ends_with(" 120..64000"), "{line}");
+    }
 
     /// A synthetic report layout standing in for hid.dll: fields at bit offsets of the report
     /// (byte 0 is the report id, as Windows hands reports over).

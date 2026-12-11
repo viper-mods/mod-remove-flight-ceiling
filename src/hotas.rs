@@ -423,10 +423,20 @@ fn log_hid() -> usize {
         viper::log!("  HID: hid.dll/setupapi.dll not available");
         return 0;
     }
-    let n = hid::open();
+    // Keep handles that are already open: reopening drops what they read, and a stick or throttle
+    // that sends only when a control moves (the X56) then shows no report at all (0.4.5's log).
+    let reopened = !hid::is_open();
+    if reopened {
+        hid::open();
+    }
     let devs = hid::poll();
+    let n = devs.len();
     let scan = hid::scan();
-    viper::log!("  HID: {} interface(s) present, {n} read as joysticks", scan.len());
+    viper::log!(
+        "  HID: {} interface(s) present, {n} read as joysticks ({})",
+        scan.len(),
+        if reopened { "opened just now: on-change devices show no report yet" } else { "open since the recording started" }
+    );
     for (i, f) in scan.iter().enumerate() {
         viper::log!("  HID iface {i}: {}", f.line());
         // Logitech/Saitek (the X56 halves) that were left out: their full caps, to see why.
@@ -467,6 +477,7 @@ fn log_hid() -> usize {
                 None => String::new(),
             }
         );
+        viper::log!("     moved through: {}", hid::travel_line(&s.axes));
         if !d.last_report.is_empty() {
             viper::log!("     last report: {}", hid::hex(&d.last_report));
         }
