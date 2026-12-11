@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.4.8
+
+- **Enter / Triangle at any door of your aircraft is seen now.** Why 0.4.6 never reacted (your log
+  had not one enter-press line): the mod read the press only when its timer ran, and that timer runs
+  when the game calls VIper, a few times a second on some PCs. A quick tap of Enter or Triangle could
+  start and end between two runs. On top of that, a press only counted after 40 timer runs near the
+  aircraft (meant as 2 seconds, but 10-20 seconds at that rate), and within 4.5 m of the aircraft's
+  origin. A Volatus is 15.5 m long and its origin is inside the cabin, so its doors are already at
+  the edge of that range. Presses failing either check were dropped without a log line.
+- A small reader now watches for the press about 100 times a second while you stand near an owned
+  aircraft: the Enter key, Y / Triangle on the pad from every place VIper reads a pad (the game's own
+  pad devices, where a DualSense under LARP shows up, plus GameInput, XInput and input mods), and the
+  game's enter control.
+- Distance is measured to the aircraft's body, not its origin. The mod reads the model's bounding box
+  (a Volatus: 12.5 x 15.5 x 4.8 m with the rotor) and a press counts within 1.5 m of it. You still
+  have to face the aircraft: your character not turned away from its fuselage, and the camera within
+  70 degrees of it.
+- After getting out, presses count again after 1.5 seconds, timed by the clock.
+- **Every press is logged**, with where it came from (Enter key, pad device, GameInput, game control)
+  and why it did or didn't count: too far, turned away, camera away, another vehicle nearer, a mod
+  menu open, just got out.
+- **HOTAS Check > Log Devices records for 20 seconds** (was 5). A countdown shows on screen and on
+  the Log Devices row. You can close the menu while it records and use both hands; the devices stay
+  open until it is done. The recording is timed by the clock, so it lasts 20 seconds on every PC.
+
 ## v0.4.7
 
 - **New controller chord: View + D-pad down** (hold it, 600 ms) opens the mod menus, instead of L3 + R3, which also is the game's focus mode. Change it with `pad_menu_chord` under `[viper]` in this mod's settings (for example `"L3+R3"` for the old one), and `pad_menu_hold_ms` for the hold time. Every mod uses the same chord. Arrow keys and controller buttons count once in menus. New: `game_language` under `[viper]` runs the game in any of its 13 languages, Japanese included (VIper 3b3fe10f).

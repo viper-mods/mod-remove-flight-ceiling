@@ -60,9 +60,20 @@ const ROW_SPOT_DELETE: usize = 2;
 
 // HOTAS Check.
 const ROW_HOTAS_LOG: usize = 0;
-/// Log Devices records this long, reading every device this often, before it writes the log.
-const LOG_RECORD_MS: u64 = 5000;
+/// Log Devices records this long, reading every device this often, before it writes the log
+/// (0.4.6: 5 s, too short to move every axis and press every button of an X-56).
+const LOG_RECORD_MS: u64 = 20_000;
 const LOG_POLL_MS: u64 = 50;
+/// While Log Devices records: the game time it ends (0: not recording). The devices stay open until
+/// then, even when the menu is closed so both hands are free for the HOTAS.
+static RECORD_UNTIL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Whole seconds left of the recording, for the HOTAS page's first row (0: not recording).
+static RECORD_SECS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn recording_left_ms(now: u64) -> Option<u64> {
+    let until = RECORD_UNTIL.load(core::sync::atomic::Ordering::Relaxed);
+    (until > now).then(|| until - now)
+}
 /// How often the HOTAS page refreshes its readout.
 const HOTAS_REFRESH_MS: u64 = 100;
 
@@ -273,8 +284,14 @@ impl ToolsMenu {
     }
 
     fn hotas_rows() -> Vec<Row> {
-        let mut rows = vec![Row::action("Log Devices to viper.log")
-            .description("Records 5 s while you move every control, then writes it all to viper.log")];
+        let label = match RECORD_SECS.load(core::sync::atomic::Ordering::Relaxed) {
+            0 => String::from("Log Devices to viper.log"),
+            secs => format!("Recording... {secs} s left"),
+        };
+        let mut rows = vec![Row::action(&label).description(&format!(
+            "Records {} s while you move every axis, button and hat (you can close the menu meanwhile), then writes it all to viper.log",
+            LOG_RECORD_MS / 1000
+        ))];
         let winmm_ok = hotas::available();
         let winmm = if winmm_ok { hotas::read_all() } else { Vec::new() };
         let devs = hid::poll();
@@ -684,20 +701,41 @@ impl MenuHandler for ToolsMenu {
             Event::Selected { page: PAGE_HOTAS, row: ROW_HOTAS_LOG } => {
                 // Record first: the devices stay open and are read continuously for a few seconds
                 // while every control is moved, then the log has what each one sent.
+                let now = g.now_ms();
+                if recording_left_ms(now).is_some() {
+                    return Ok(());
+                }
                 if !hid::is_open() {
                     hid::open();
                 }
+                let until = now + LOG_RECORD_MS;
+                RECORD_UNTIL.store(until, core::sync::atomic::Ordering::Relaxed);
+                viper::log!("aircraft-tools: Log Devices recording {} s", LOG_RECORD_MS / 1000);
                 let _ = g.notify(&format!(
                     "Recording {} s: move every axis, button and hat on each device now",
                     LOG_RECORD_MS / 1000
                 ));
-                let mut left = LOG_RECORD_MS / LOG_POLL_MS;
+                // Timed by the clock, not by timer runs (those come at the game's irregular rate).
+                let mut shown = u64::MAX;
                 g.every(LOG_POLL_MS, move |g| {
+                    if !hid::is_open() {
+                        hid::open();
+                    }
                     hid::poll();
-                    left = left.saturating_sub(1);
-                    if left > 0 {
+                    let now = g.now_ms();
+                    if now < until {
+                        let secs = (until - now).div_ceil(1000);
+                        if secs != shown {
+                            shown = secs;
+                            RECORD_SECS.store(secs, core::sync::atomic::Ordering::Relaxed);
+                            let _ = g.clear_help_text();
+                            let _ = g.help_text(&format!("HOTAS recording: {secs} s left. Move every axis, button and hat."), 1500);
+                        }
                         return Ok(Flow::Continue);
                     }
+                    RECORD_UNTIL.store(0, core::sync::atomic::Ordering::Relaxed);
+                    RECORD_SECS.store(0, core::sync::atomic::Ordering::Relaxed);
+                    let _ = g.clear_help_text();
                     let n = hotas::log_devices();
                     let _ = g.notify(&format!("Logged {n} device(s) to viper.log"));
                     Ok(Flow::Stop)
@@ -717,17 +755,22 @@ impl MenuHandler for ToolsMenu {
         Ok(())
     }
 
-    fn closed(&mut self, _: &Game<'_>) {
-        hid::close();
+    fn closed(&mut self, g: &Game<'_>) {
+        if recording_left_ms(g.now_ms()).is_none() {
+            hid::close();
+        }
     }
 
     fn tick(&mut self, g: &Game<'_>, menu: &mut Menu) {
+        let now = g.now_ms();
         if menu.page().map(|p| p.id) != Some(PAGE_HOTAS) {
-            // Left the HOTAS page: release the HID devices (no-op when none are open).
-            hid::close();
+            // Left the HOTAS page: release the HID devices (no-op when none are open), unless Log
+            // Devices is still recording.
+            if recording_left_ms(now).is_none() {
+                hid::close();
+            }
             return;
         }
-        let now = g.now_ms();
         if now < self.hotas_due {
             return;
         }

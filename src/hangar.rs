@@ -56,20 +56,29 @@ const BLIP_CHECK_MS: u64 = 4000;
 const BLIP_FAILS: u32 = 5;
 /// The player's access to an owned aircraft is logged once they come this close on foot.
 const NEAR_LOG_M: f32 = 15.0;
-/// While the player is on foot this close to an owned aircraft, the enter button is watched.
+/// While the player is on foot this close to an owned aircraft's footprint, enter presses are watched.
 const WATCH_RADIUS_M: f32 = 12.0;
 const WATCH_MS: u64 = 50;
-/// An enter press counts for an owned aircraft only this close to its centre (0.4.4-0.4.5: 6 m,
-/// which caught presses meant for something else next to it).
-const ASSIST_RADIUS_M: f32 = 4.5;
+/// An enter press counts for an owned aircraft only this close to its footprint (its model's
+/// bounding box where it stands), so at any door of a big helicopter. 0.4.6 measured 4.5 m to the
+/// model's origin, which at a Volatus's doors is already 2-4 m away: presses there were dropped
+/// without a log line.
+/// (A helicopter's box takes in its rotor disc: a Volatus is 12.5 m wide, so at its cabin doors the
+/// player is inside the box.)
+const ASSIST_REACH_M: f32 = 1.5;
+/// When the model's box can't be read: the distance to the origin less this.
+const HULL_FALLBACK_M: f32 = 3.0;
 /// ...and only with the camera turned towards it (the game picks what to enter ahead of the
-/// camera) within this angle, cos 60 deg...
-const ASSIST_CAM_COS: f32 = 0.5;
+/// camera) within this angle, cos 70 deg...
+const ASSIST_CAM_COS: f32 = 0.34;
 /// ...and the player not turned away from it (within 90 deg).
 const ASSIST_FACING_COS: f32 = 0.0;
-/// Presses in this long after the watch starts (the player just got out, or just walked up) don't
-/// count: the exit press can still be held, and a press then is not an attempt to get in.
-const WATCH_SETTLE_MS: u64 = 2000;
+/// Presses this soon after getting out of a vehicle don't count (the exit press can still be held).
+/// Measured on the game's clock, not in timer runs: 0.4.6 counted 40 runs of a 50 ms timer, which at
+/// the few hook calls a second some PCs get was 10-20 s of standing there.
+const EXIT_SETTLE_MS: u64 = 1500;
+/// Presses from different sources this close together are one press.
+const PRESS_MERGE_MS: u64 = 250;
 /// After an enter press: how long the game gets to put the player in before it counts as refused.
 const ENTER_GRACE_MS: u64 = 4000;
 /// The same for an aircraft this mod spawned: the game never starts its own enter for those (0.4.6
@@ -138,10 +147,12 @@ pub struct Hangar {
     near_logged: Vec<u32>,
     /// The fast task that watches the enter button while the player is next to an owned aircraft.
     watch: Option<viper::TaskId>,
-    /// The enter button's state on the watch task's last run.
-    enter_down: bool,
-    /// Watch-task runs since it started (presses in the first [`WATCH_SETTLE_MS`] don't count).
-    watch_runs: u32,
+    /// The game's enter control on the watch task's last run.
+    ctrl_down: bool,
+    /// When the last enter press was seen ([`Game::now_ms`]).
+    last_press_ms: u64,
+    /// When the player was last seen in a vehicle (0: not this session).
+    last_in_vehicle_ms: u64,
     /// An enter press is being followed up (later presses wait until it is done).
     enter_pending: bool,
     /// Aircraft this mod spawned this session (the game's enter press never picks them).
@@ -984,7 +995,7 @@ fn nearest_owned(g: &Game<'_>, state: &Rc<RefCell<State>>, here: Vec3, radius: f
         .iter()
         .filter_map(|&(id, h)| {
             let v = hg.live_vehicle(g, id)?;
-            let d = v.position().ok()?.distance(here);
+            let (d, _) = hull_distance(&v, here)?;
             (d <= radius).then(|| (id, hg.owned(id).map(|o| o.label.clone()).unwrap_or_default(), h, d))
         })
         .min_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(core::cmp::Ordering::Equal))
@@ -1020,6 +1031,9 @@ fn lock_name(lock: i32) -> &'static str {
 /// player is on foot next to an owned aircraft.
 fn near_check(g: &Game<'_>, state: &Rc<RefCell<State>>, me: &viper::Ped<'_>, here: Vec3) {
     let on_foot = matches!(me.vehicle(), Ok(None));
+    if !on_foot {
+        state.borrow_mut().hangar.last_in_vehicle_ms = g.now_ms();
+    }
     let near = if on_foot { nearest_owned(g, state, here, NEAR_LOG_M) } else { None };
     match &near {
         Some((id, label, h, d)) => {
@@ -1027,7 +1041,8 @@ fn near_check(g: &Game<'_>, state: &Rc<RefCell<State>>, me: &viper::Ped<'_>, her
             if first {
                 state.borrow_mut().hangar.near_logged.push(*id);
                 if let Some(v) = g.vehicle_from_handle(*h) {
-                    viper::log!("aircraft-tools: you're {d:.0} m from {label}: {}", access_line(g, &v));
+                    let hull = Hull::of(&v).map(|b| b.line()).unwrap_or_else(|| String::from("hull unreadable"));
+                    viper::log!("aircraft-tools: you're {d:.1} m from {label} (from its hull; {hull}): {}", access_line(g, &v));
                 }
             }
         }
@@ -1045,8 +1060,13 @@ fn near_check(g: &Game<'_>, state: &Rc<RefCell<State>>, me: &viper::Ped<'_>, her
         st.hangar.watch = Some(id);
         // Taken as held until it is seen released: a press still held from getting out (or from
         // anything else) is not a new press.
-        st.hangar.enter_down = true;
-        st.hangar.watch_runs = 0;
+        st.hangar.ctrl_down = true;
+        crate::presses::arm();
+        viper::log!(
+            "aircraft-tools: watching Enter / Triangle near {} (press reader thread: {})",
+            near.as_ref().map(|n| n.1.as_str()).unwrap_or(""),
+            if crate::presses::thread_running() { "running" } else { "unavailable, game enter control only" }
+        );
     } else if !want_watch && have {
         stop_watch(g, state);
     }
@@ -1055,27 +1075,140 @@ fn near_check(g: &Game<'_>, state: &Rc<RefCell<State>>, me: &viper::Ped<'_>, her
 fn stop_watch(g: &Game<'_>, state: &Rc<RefCell<State>>) {
     if let Some(id) = state.borrow_mut().hangar.watch.take() {
         g.cancel(id);
+        crate::presses::disarm();
     }
 }
 
-/// Whether an enter press counts as trying to get into the aircraft at `veh`: the player within
-/// [`ASSIST_RADIUS_M`] of it (ground distance), the camera turned towards it (the game picks what to
-/// enter ahead of the camera), the player not turned away from it, and no other vehicle nearer.
-pub fn is_enter_attempt(me: Vec3, me_fwd: Vec3, cam_fwd: Vec3, veh: Vec3, other_nearer: bool) -> bool {
-    let (dx, dy) = (veh.x - me.x, veh.y - me.y);
-    let d = flat_len(dx, dy);
-    if other_nearer || d > ASSIST_RADIUS_M {
-        return false;
+/// An aircraft's footprint: its model's bounding box placed where the aircraft stands, so the
+/// distance to it is the distance to the nearest door or side, not to the model's origin (which
+/// for a big helicopter is metres inside the cabin).
+#[derive(Clone, Copy, Debug)]
+pub struct Hull {
+    pub at: Vec3,
+    pub right: Vec3,
+    pub fwd: Vec3,
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+/// Where the model's bounding box is in the archetype, min `x y z` at +0x30 and max at +0x40 (16-byte
+/// vectors; +0x20 is the bounding sphere's centre and radius). Measured on a Volatus spawned in game:
+/// min (-6.28, -8.36, -1.84), max (6.24, 7.10, 2.96), sphere radius 10.2.
+const ARCH_BOX_MIN: usize = 0x30;
+const ARCH_BOX_MAX: usize = 0x40;
+/// The entity's archetype pointer.
+const ENTITY_ARCHETYPE: usize = 0x20;
+
+/// Whether `min`/`max` look like a vehicle's bounding box: the origin inside it, every side under
+/// 60 m and over 0.2 m.
+pub fn plausible_box(min: Vec3, max: Vec3) -> bool {
+    let ok = |lo: f32, hi: f32| lo.is_finite() && hi.is_finite() && lo < 0.0 && hi > 0.0 && hi - lo > 0.2 && hi - lo < 60.0;
+    ok(min.x, max.x) && ok(min.y, max.y) && ok(min.z, max.z)
+}
+
+impl Hull {
+    pub fn of(v: &Vehicle<'_>) -> Option<Hull> {
+        let at = v.position().ok()?;
+        let b = v.basis().ok()?;
+        let (min, max) = model_box(v.address())?;
+        Some(Hull { at, right: b[0], fwd: b[1], min, max })
     }
-    if d < 0.01 {
-        return true;
+
+    /// The point of the footprint nearest to `p`, on the ground plane (z of `p`), and the ground
+    /// distance to it (0 inside).
+    pub fn nearest(&self, p: Vec3) -> (Vec3, f32) {
+        let (dx, dy) = (p.x - self.at.x, p.y - self.at.y);
+        let rn = flat_len(self.right.x, self.right.y).max(1e-3);
+        let fwn = flat_len(self.fwd.x, self.fwd.y).max(1e-3);
+        let (rx, ry) = (self.right.x / rn, self.right.y / rn);
+        let (fx, fy) = (self.fwd.x / fwn, self.fwd.y / fwn);
+        let lx = dx * rx + dy * ry;
+        let ly = dx * fx + dy * fy;
+        let cx = lx.clamp(self.min.x, self.max.x);
+        let cy = ly.clamp(self.min.y, self.max.y);
+        let q = Vec3::new(self.at.x + cx * rx + cy * fx, self.at.y + cx * ry + cy * fy, p.z);
+        (q, flat_len(lx - cx, ly - cy))
     }
-    let (ux, uy) = (dx / d, dy / d);
+
+    /// The point of the aircraft's fore-aft centre line (its fuselage axis, from tail to nose) nearest
+    /// to `p`: beside the cabin, the point straight across from the player.
+    pub fn axis_point(&self, p: Vec3) -> Vec3 {
+        let fwn = flat_len(self.fwd.x, self.fwd.y).max(1e-3);
+        let (fx, fy) = (self.fwd.x / fwn, self.fwd.y / fwn);
+        let ly = ((p.x - self.at.x) * fx + (p.y - self.at.y) * fy).clamp(self.min.y, self.max.y);
+        Vec3::new(self.at.x + ly * fx, self.at.y + ly * fy, p.z)
+    }
+
+    pub fn line(&self) -> String {
+        format!(
+            "box {:.1} x {:.1} x {:.1} m",
+            self.max.x - self.min.x,
+            self.max.y - self.min.y,
+            self.max.z - self.min.z
+        )
+    }
+}
+
+/// The model's bounding box (min, max in the model's own axes), read from its archetype, or `None`
+/// when it doesn't look like one.
+fn model_box(entity: usize) -> Option<(Vec3, Vec3)> {
+    if entity == 0 {
+        return None;
+    }
+    // SAFETY: a live entity's archetype pointer and two vectors inside the archetype, read only;
+    // the result is checked before use.
+    unsafe {
+        use core::ptr::read_volatile as rd;
+        let arch = rd((entity + ENTITY_ARCHETYPE) as *const usize);
+        if arch < 0x10000 || arch % 8 != 0 {
+            return None;
+        }
+        let v = |o: usize| Vec3::new(rd((arch + o) as *const f32), rd((arch + o + 4) as *const f32), rd((arch + o + 8) as *const f32));
+        let (min, max) = (v(ARCH_BOX_MIN), v(ARCH_BOX_MAX));
+        plausible_box(min, max).then_some((min, max))
+    }
+}
+
+/// Ground distance from `p` to the vehicle (to its footprint when the model's box is readable, else
+/// to its origin less [`HULL_FALLBACK_M`]), and the point the player has to face: the nearest point
+/// of its fuselage axis (its origin without a box).
+fn hull_distance(v: &Vehicle<'_>, p: Vec3) -> Option<(f32, Vec3)> {
+    match Hull::of(v) {
+        Some(h) => Some((h.nearest(p).1, h.axis_point(p))),
+        None => {
+            let at = v.position().ok()?;
+            Some(((flat_len(at.x - p.x, at.y - p.y) - HULL_FALLBACK_M).max(0.0), at))
+        }
+    }
+}
+
+/// Whether an enter press counts as trying to get into the aircraft: the player within
+/// [`ASSIST_REACH_M`] of its footprint, the camera turned towards it (the game picks what to enter
+/// ahead of the camera) and the player not turned away from it, measured to the nearest point of
+/// its fuselage axis or to its centre, whichever is more in front; and no other vehicle nearer.
+pub fn is_enter_attempt(me: Vec3, me_fwd: Vec3, cam_fwd: Vec3, hull_d: f32, targets: &[Vec3], other_nearer: bool) -> Result<(), &'static str> {
+    if other_nearer {
+        return Err("another vehicle is nearer");
+    }
+    if hull_d > ASSIST_REACH_M {
+        return Err("too far from the aircraft");
+    }
     let toward = |f: Vec3, cos: f32| {
         let n = flat_len(f.x, f.y);
-        n > 1e-3 && (f.x * ux + f.y * uy) / n >= cos
+        n > 1e-3
+            && targets.iter().any(|t| {
+                let (dx, dy) = (t.x - me.x, t.y - me.y);
+                let d = flat_len(dx, dy);
+                d < 0.05 || (f.x * dx + f.y * dy) / (n * d) >= cos
+            })
     };
-    toward(cam_fwd, ASSIST_CAM_COS) && toward(me_fwd, ASSIST_FACING_COS)
+    if !toward(cam_fwd, ASSIST_CAM_COS) {
+        return Err("camera turned away from it");
+    }
+    if !toward(me_fwd, ASSIST_FACING_COS) {
+        return Err("you're turned away from it");
+    }
+    Ok(())
 }
 
 /// Whether the follow-up seats the player: still on foot, still within reach and facing the
@@ -1097,53 +1230,88 @@ fn flat_len(x: f32, y: f32) -> f32 {
     r
 }
 
-/// Where the player stands and whether an enter press now counts as an attempt at the aircraft `h`.
-fn attempt_at(g: &Game<'_>, h: ScriptHandle) -> Option<(Vec3, bool)> {
+/// Where the player stands, the distance to the aircraft `h`'s footprint, and whether an enter
+/// press now counts as an attempt at it (`Err`: why not).
+fn attempt_at(g: &Game<'_>, h: ScriptHandle) -> Option<(Vec3, f32, Result<(), &'static str>)> {
     let me = g.player().ok()?;
     let here = me.position().ok()?;
     let v = g.vehicle_from_handle(h)?;
     let at = v.position().ok()?;
-    let d = at.distance(here);
-    // Another vehicle closer than the aircraft: the press is for that one.
+    let (d, q) = hull_distance(&v, here)?;
+    // Another vehicle closer than the aircraft (both to their footprints): the press is for that one.
     let other_nearer = g
-        .nearby_vehicles(d + 0.5)
+        .nearby_vehicles(d + 15.0)
         .unwrap_or_default()
         .iter()
-        .any(|o| o.handle().ok() != Some(h) && o.position().is_ok_and(|p| p.distance(here) + 0.5 < d));
+        .any(|o| o.handle().ok() != Some(h) && hull_distance(o, here).is_some_and(|(od, _)| od + 0.5 < d));
     let me_fwd = me.basis().ok()?[1];
     let cam_fwd = viper::camera::direction(g.gameplay_camera().rotation);
-    Some((here, is_enter_attempt(here, me_fwd, cam_fwd, at, other_nearer)))
+    Some((here, d, is_enter_attempt(here, me_fwd, cam_fwd, d, &[q, at], other_nearer)))
 }
 
-/// The fast part: a clear enter press at an owned aircraft (see [`is_enter_attempt`]) is followed
-/// up: if the game hasn't put the player in after [`ENTER_GRACE_MS`] and they are still standing
-/// there facing it, the mod seats them (when Auto Get In is on).
+/// The fast part: every enter press seen near an owned aircraft (keyboard Enter, pad Y/Triangle from
+/// any source, or the game's enter control; see [`crate::presses`]) is logged with what came of it.
+/// A clear press at the aircraft (see [`is_enter_attempt`]) is followed up: if the game hasn't put
+/// the player in after the grace and they are still standing there facing it, the mod seats them
+/// (when Enter Button Gets You In is on).
 fn watch_enter(g: &Game<'_>, state: &Rc<RefCell<State>>) {
-    let down = viper::controls::pressed(g, viper::controls::ENTER) || viper::controls::just_pressed(g, viper::controls::ENTER);
-    let (was, runs, pending, auto) = {
-        let mut st = state.borrow_mut();
-        let hg = &mut st.hangar;
-        hg.watch_runs = hg.watch_runs.saturating_add(1);
-        (core::mem::replace(&mut hg.enter_down, down), hg.watch_runs, hg.enter_pending, hg.auto_get_in)
-    };
-    if !down || was || pending || u64::from(runs) * WATCH_MS < WATCH_SETTLE_MS {
+    let ctrl = viper::controls::pressed(g, viper::controls::ENTER) || viper::controls::just_pressed(g, viper::controls::ENTER);
+    let now = g.now_ms();
+    let was = core::mem::replace(&mut state.borrow_mut().hangar.ctrl_down, ctrl);
+    let mut src = crate::presses::take();
+    if ctrl && !was {
+        src |= crate::presses::SRC_GAME_CONTROL;
+    }
+    if src == 0 {
         return;
     }
+    let (last, pending, auto, out_ms) = {
+        let mut st = state.borrow_mut();
+        let hg = &mut st.hangar;
+        let last = core::mem::replace(&mut hg.last_press_ms, now);
+        (last, hg.enter_pending, hg.auto_get_in, hg.last_in_vehicle_ms)
+    };
+    // One physical press can reach several sources a tick apart (the key, the game's control).
+    if now.saturating_sub(last) < PRESS_MERGE_MS {
+        return;
+    }
+    let what = crate::presses::names(src);
     let Ok(me) = g.player() else { return };
     if !matches!(me.vehicle(), Ok(None)) {
+        state.borrow_mut().hangar.last_in_vehicle_ms = now;
+        viper::log!("aircraft-tools: enter press ({what}) ignored: you're in a vehicle");
+        return;
+    }
+    if viper::host::any_menu_blocking() {
+        viper::log!("aircraft-tools: enter press ({what}) ignored: a mod menu is open");
+        return;
+    }
+    let since_out = now.saturating_sub(out_ms);
+    if out_ms != 0 && since_out < EXIT_SETTLE_MS {
+        viper::log!("aircraft-tools: enter press ({what}) ignored: you got out {since_out} ms ago");
+        return;
+    }
+    if pending {
+        viper::log!("aircraft-tools: enter press ({what}) ignored: the last press is still being followed up");
         return;
     }
     let Ok(here) = me.position() else { return };
-    let Some((id, label, h, d)) = nearest_owned(g, state, here, ASSIST_RADIUS_M) else { return };
-    let Some((at, attempt)) = attempt_at(g, h) else { return };
+    let Some((id, label, h, d)) = nearest_owned(g, state, here, WATCH_RADIUS_M) else {
+        viper::log!("aircraft-tools: enter press ({what}) ignored: no owned aircraft within {WATCH_RADIUS_M:.0} m");
+        return;
+    };
+    let Some((at, _, attempt)) = attempt_at(g, h) else { return };
     let Some(v) = g.vehicle_from_handle(h) else { return };
-    if !attempt {
-        viper::log!("aircraft-tools: enter pressed {d:.1} m from {label}, not at it (camera or player turned away, or another vehicle nearer): left to the game");
+    if let Err(why) = attempt {
+        viper::log!("aircraft-tools: enter press ({what}) {d:.1} m from {label}'s hull: not counted, {why}; left to the game");
         return;
     }
     let made = state.borrow().hangar.made.contains(&h);
     let grace = if made { MADE_GRACE_MS } else { ENTER_GRACE_MS };
-    viper::log!("aircraft-tools: enter pressed {d:.1} m from {label}, facing it (spawned by this mod: {made}): {}", access_line(g, &v));
+    viper::log!(
+        "aircraft-tools: enter press ({what}) {d:.1} m from {label}'s hull, facing it: counted (spawned by this mod: {made}, auto get in {auto}): {}",
+        access_line(g, &v)
+    );
     state.borrow_mut().hangar.enter_pending = true;
     let s = Rc::clone(state);
     g.after(grace, move |g| {
@@ -1155,14 +1323,15 @@ fn watch_enter(g: &Game<'_>, state: &Rc<RefCell<State>>) {
             return Ok(());
         }
         let Some(v) = g.vehicle_from_handle(h) else { return Ok(()) };
-        let (now_at, still) = attempt_at(g, h).unwrap_or((at, false));
+        let (now_at, still) = attempt_at(g, h).map(|(p, _, a)| (p, a)).unwrap_or((at, Err("aircraft gone")));
         let moved = now_at.distance(at);
         viper::log!(
-            "aircraft-tools: still on foot {grace} ms after the enter press: the game didn't take you into {label} ({}); moved {moved:.1} m, still at it {still}, auto get in {auto}",
-            access_line(g, &v)
+            "aircraft-tools: still on foot {grace} ms after the enter press ({}); moved {moved:.1} m, still at it: {}, auto get in {auto}",
+            access_line(g, &v),
+            match still { Ok(()) => "yes", Err(w) => w }
         );
-        if auto && should_seat(true, moved, still) {
-            get_in_vehicle(g, &s, id, h, "enter refused");
+        if auto && should_seat(true, moved, still.is_ok()) {
+            get_in_vehicle(g, &s, id, h, "enter press");
         }
         Ok(())
     });
@@ -1297,27 +1466,74 @@ mod tests {
         Vec3::new(x, y, 0.0)
     }
 
+    /// A Volatus-sized footprint at the origin, nose north: 3.4 m wide, 15.8 m long.
+    fn heli() -> Hull {
+        Hull {
+            at: v(0.0, 0.0),
+            right: v(1.0, 0.0),
+            fwd: v(0.0, 1.0),
+            min: Vec3::new(-1.7, -9.0, -1.0),
+            max: Vec3::new(1.7, 6.8, 3.5),
+        }
+    }
+
+    #[test]
+    fn hull_distance_is_to_the_nearest_side() {
+        let h = heli();
+        // At the left cabin door, 1 m out from the side: 1 m, though 2.7 m from the origin.
+        let (q, d) = h.nearest(v(-2.7, 1.0));
+        assert!((d - 1.0).abs() < 1e-3 && (q.x + 1.7).abs() < 1e-3 && (q.y - 1.0).abs() < 1e-3);
+        // Behind the tail boom.
+        assert!((h.nearest(v(0.0, -10.0)).1 - 1.0).abs() < 1e-3);
+        // Inside: 0.
+        assert_eq!(h.nearest(v(0.5, 2.0)).1, 0.0);
+        // Turned 90 deg (nose east): the side is now north/south.
+        let mut e = heli();
+        e.right = v(0.0, -1.0);
+        e.fwd = v(1.0, 0.0);
+        assert!((e.nearest(v(1.0, 2.7)).1 - 1.0).abs() < 1e-3);
+        // Diagonal off a corner.
+        assert!((h.nearest(v(4.7, 10.8)).1 - 5.0).abs() < 1e-3);
+        // The axis point beside the cabin is straight across, and clamped to the tail and nose.
+        let q = h.axis_point(v(-4.0, 1.0));
+        assert!(q.x.abs() < 1e-3 && (q.y - 1.0).abs() < 1e-3);
+        assert!((h.axis_point(v(0.0, 20.0)).y - 6.8).abs() < 1e-3);
+    }
+
     #[test]
     fn enter_attempt_needs_reach_camera_and_facing() {
         let me = v(0.0, 0.0);
         let north = v(0.0, 1.0);
-        // Aircraft 3.6 m ahead, camera and player turned to it (bobinson's presses were 3.6-3.9 m).
-        assert!(is_enter_attempt(me, north, north, v(0.0, 3.6), false));
-        // Off to the side but within 60 deg of the camera and 90 deg of the player.
-        assert!(is_enter_attempt(me, north, north, v(2.0, 3.0), false));
-        // Too far (0.4.5 counted presses up to 6 m).
-        assert!(!is_enter_attempt(me, north, north, v(0.0, 5.0), false));
+        let east = v(1.0, 0.0);
+        // Door 1.5 m ahead (the hull's nearest point), its centre 3 m ahead and 2 m to the side.
+        let t = [v(0.0, 1.5), v(2.0, 3.0)];
+        assert_eq!(is_enter_attempt(me, north, north, 1.5, &t, false), Ok(()));
+        // Facing the centre but not the nearest point also counts (a long cabin seen at an angle).
+        let t2 = [v(-1.5, 0.0), v(1.0, 3.0)];
+        assert_eq!(is_enter_attempt(me, north, north, 1.5, &t2, false), Ok(()));
+        // Too far from the hull.
+        assert!(is_enter_attempt(me, north, north, 2.0, &t, false).is_err());
         // Camera turned away (the game picks what to enter ahead of the camera).
-        assert!(!is_enter_attempt(me, north, v(0.0, -1.0), v(0.0, 3.0), false));
-        assert!(!is_enter_attempt(me, north, v(1.0, 0.0), v(0.0, 3.0), false));
-        // Player facing away from it while the camera looks at it (just got out, pressing for something else).
-        assert!(!is_enter_attempt(me, v(0.0, -1.0), north, v(0.0, 3.0), false));
+        assert!(is_enter_attempt(me, north, v(0.0, -1.0), 1.5, &t, false).is_err());
+        assert!(is_enter_attempt(me, north, v(-1.0, 0.0), 1.5, &t, false).is_err());
+        // Player facing away from it while the camera looks at it.
+        assert_eq!(is_enter_attempt(me, v(0.0, -1.0), north, 1.5, &t, false), Err("you're turned away from it"));
+        // Player beside it, turned along the side (90 deg to the door): camera on it counts.
+        assert_eq!(is_enter_attempt(me, east, north, 1.0, &[v(0.0, 1.0), v(0.0, 3.0)], false), Ok(()));
         // Another vehicle nearer: the press is for that one.
-        assert!(!is_enter_attempt(me, north, north, v(0.0, 3.0), true));
-        // Standing on its centre (inside the footprint): counts.
-        assert!(is_enter_attempt(me, north, north, v(0.0, 0.0), false));
+        assert!(is_enter_attempt(me, north, north, 1.5, &t, true).is_err());
+        // Standing against it (on the hull point): counts.
+        assert_eq!(is_enter_attempt(me, north, north, 0.0, &[me, v(0.0, 3.0)], false), Ok(()));
         // A camera looking straight down has no ground direction: doesn't count.
-        assert!(!is_enter_attempt(me, north, Vec3::new(0.0, 0.0, -1.0), v(0.0, 3.0), false));
+        assert!(is_enter_attempt(me, north, Vec3::new(0.0, 0.0, -1.0), 1.5, &t, false).is_err());
+    }
+
+    #[test]
+    fn plausible_boxes_only() {
+        assert!(plausible_box(Vec3::new(-1.7, -9.0, -1.0), Vec3::new(1.7, 6.8, 3.5)));
+        assert!(!plausible_box(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0)));
+        assert!(!plausible_box(Vec3::new(-1e9, -9.0, -1.0), Vec3::new(1.7, 6.8, 3.5)));
+        assert!(!plausible_box(Vec3::new(-1.7, -9.0, f32::NAN), Vec3::new(1.7, 6.8, 3.5)));
     }
 
     #[test]
@@ -1337,9 +1553,9 @@ mod tests {
 
     #[test]
     fn settle_and_grace_are_sane() {
-        assert!(WATCH_SETTLE_MS >= 1000 && WATCH_SETTLE_MS % WATCH_MS == 0);
+        assert!(EXIT_SETTLE_MS >= 1000 && PRESS_MERGE_MS < EXIT_SETTLE_MS);
         assert!(MADE_GRACE_MS < ENTER_GRACE_MS);
-        assert!(ASSIST_RADIUS_M <= WATCH_RADIUS_M);
+        assert!(ASSIST_REACH_M < WATCH_RADIUS_M);
     }
 
     #[test]

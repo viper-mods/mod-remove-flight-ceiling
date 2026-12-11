@@ -25,6 +25,7 @@ mod hangar;
 mod hid;
 mod hotas;
 mod menu;
+mod presses;
 
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -209,6 +210,7 @@ fn register(m: &mut Mod) {
     let s_unload = Rc::clone(&state);
     m.on_unload(move |g| {
         hangar::shutdown(g, &s_unload);
+        presses::shutdown();
         let tasks = {
             let mut st = s_unload.borrow_mut();
             flight::hide_hud(g, &mut st);
