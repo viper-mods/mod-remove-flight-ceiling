@@ -27,40 +27,64 @@ const PAGE_AXES: u32 = 14;
 const PAGE_AXIS: u32 = 15;
 const PAGE_BUTTONS: u32 = 16;
 const PAGE_SYSTEMS: u32 = 17;
+const PAGE_SYS_FIGHTER: u32 = 18;
+const PAGE_SYS_AIRLINER: u32 = 19;
+const PAGE_SYS_HELI: u32 = 20;
+const PAGE_HELI_TUTORIAL: u32 = 21;
+const PAGE_SYS_COMBAT: u32 = 22;
 
-// Flight Systems page.
-const ROW_SYS_STATUS: usize = 0;
-const ROW_SYS_AB_SWITCH: usize = 1;
-const ROW_SYS_AB_LIVE: usize = 2;
-const ROW_SYS_AB_HOLD: usize = 3;
-const ROW_SYS_AB_BOOST: usize = 4;
-const ROW_SYS_MACH_CONE: usize = 5;
-const ROW_SYS_MACH_SPEED: usize = 6;
-const ROW_SYS_AIRBRAKE_LIVE: usize = 7;
-const ROW_SYS_AIRBRAKE_HOLD: usize = 8;
-const ROW_SYS_FLAPS_STAGE: usize = 9;
-const ROW_SYS_REV_LIVE: usize = 10;
-const ROW_SYS_REV_HOLD: usize = 11;
-const ROW_SYS_TAXI_REV: usize = 12;
-const ROW_SYS_GLIM_LIVE: usize = 13;
-const ROW_SYS_GLIM_HOLD: usize = 14;
-const ROW_SYS_OVERG_BREAK: usize = 15;
-const ROW_SYS_OVERG_LIMIT: usize = 16;
-const ROW_SYS_OVERG_SECS: usize = 17;
-const ROW_SYS_FLARES_NOW: usize = 18;
-const ROW_SYS_CHAFF_NOW: usize = 19;
-const ROW_SYS_CM_ALL: usize = 20;
-const ROW_SYS_HELI_GOV: usize = 21;
-const ROW_SYS_HELI_RPM: usize = 22;
-const ROW_SYS_HELI_TAIL_AUTH: usize = 23;
-const ROW_SYS_HELI_TAIL_CUT: usize = 24;
-const ROW_SYS_DS_HAPTICS: usize = 25;
-const ROW_SYS_ENG_MASTER: usize = 26;
-const ROW_SYS_COLD_START: usize = 27;
-const ROW_SYS_ENG1: usize = 28;
-const ROW_SYS_ENG2: usize = 29;
-const ROW_SYS_ENG3: usize = 30;
-const ROW_SYS_ENG4: usize = 31;
+// Flight Systems hub page.
+const ROW_SYS_HUB_STATUS: usize = 0;
+const ROW_SYS_HUB_FIGHTER: usize = 1;
+const ROW_SYS_HUB_AIRLINER: usize = 2;
+const ROW_SYS_HUB_HELI: usize = 3;
+const ROW_SYS_HUB_COMBAT: usize = 4;
+const ROW_SYS_HUB_HUD: usize = 5;
+
+// Fixed-Wing & Fighter sub-page.
+const ROW_FGT_AB_SWITCH: usize = 0;
+const ROW_FGT_AB_LIVE: usize = 1;
+const ROW_FGT_AB_HOLD: usize = 2;
+const ROW_FGT_AB_BOOST: usize = 3;
+const ROW_FGT_MACH_CONE: usize = 4;
+const ROW_FGT_MACH_SPEED: usize = 5;
+const ROW_FGT_AIRBRAKE_LIVE: usize = 6;
+const ROW_FGT_AIRBRAKE_HOLD: usize = 7;
+const ROW_FGT_FLAPS_STAGE: usize = 8;
+const ROW_FGT_GLIM_LIVE: usize = 9;
+const ROW_FGT_GLIM_HOLD: usize = 10;
+const ROW_FGT_OVERG_BREAK: usize = 11;
+const ROW_FGT_OVERG_LIMIT: usize = 12;
+const ROW_FGT_OVERG_SECS: usize = 13;
+
+// Multi-Engine & Airliner sub-page.
+const ROW_AIR_ENG_MASTER: usize = 0;
+const ROW_AIR_COLD_START: usize = 1;
+const ROW_AIR_SPLIT_THR: usize = 2;
+const ROW_AIR_REV_LIVE: usize = 3;
+const ROW_AIR_REV_HOLD: usize = 4;
+const ROW_AIR_TAXI_REV: usize = 5;
+const ROW_AIR_ENG1: usize = 6;
+const ROW_AIR_ENG2: usize = 7;
+const ROW_AIR_ENG3: usize = 8;
+const ROW_AIR_ENG4: usize = 9;
+
+// Helicopter Flight sub-page.
+const ROW_HELI_MODE: usize = 0;
+const ROW_HELI_TUTORIAL: usize = 1;
+const ROW_HELI_CENTRE: usize = 2;
+const ROW_HELI_GOV: usize = 3;
+const ROW_HELI_RPM: usize = 4;
+const ROW_HELI_TAIL_AUTH: usize = 5;
+const ROW_HELI_TAIL_CUT: usize = 6;
+const ROW_HELI_ENG_MASTER: usize = 7;
+const ROW_HELI_COLD_START: usize = 8;
+
+// Countermeasures & Haptics sub-page.
+const ROW_CMB_FLARES_NOW: usize = 0;
+const ROW_CMB_CHAFF_NOW: usize = 1;
+const ROW_CMB_CM_ALL: usize = 2;
+const ROW_CMB_DS_HAPTICS: usize = 3;
 
 // HOTAS page.
 const ROW_FLY_ON: usize = 0;
@@ -236,8 +260,8 @@ impl ToolsMenu {
                 Row::action("HUD Panel Position")
                     .detail(st.hud_pos.label())
                     .description("Moves the live Instrument Panel corner (Bottom-Right / Top-Right / Bottom-Left)"),
-                Row::toggle("HUD Only in Vehicle", st.hud_vehicle_only)
-                    .description("Automatically hides the Instrument Panel while on foot"),
+                Row::toggle("HUD: Aircraft Only", st.hud_vehicle_only)
+                    .description("Shows the Instrument Panel only inside planes & helis (never shown in cars)"),
                 Row::toggle("Silence Stall Warnings", st.silence_stall)
                     .description("Mutes high-altitude stall warning alarms"),
                 Row::action("High-Altitude Lift Boost")
@@ -840,12 +864,7 @@ impl ToolsMenu {
         } else {
             String::from("idle")
         };
-        let eng_row = |idx: usize, name: &str| {
-            let on = !systems::is_engine_off(idx);
-            Row::toggle(name, on).description(
-                "On = running, Off = shut down individually (Comp18 +0x10C). Bindable on HOTAS -> Buttons",
-            )
-        };
+        let heli_mode = if c.heli_is_manual() { "Manual" } else { "Hover" };
         Page::new(
             PAGE_SYSTEMS,
             "Flight Systems",
@@ -862,6 +881,31 @@ impl ToolsMenu {
                     s.flares_deployed,
                     s.chaff_deployed,
                 )),
+                Row::submenu("Fixed-Wing & Fighter")
+                    .detail(if c.sys_ab_switch { "AB ON" } else { "std" })
+                    .description("2-Stage Afterburner, Mach Shock Cone, Airbrake, Flaps, F-18 G-Limiter & Over-G Breakup"),
+                Row::submenu("Multi-Engine & Airliner")
+                    .detail(if c.throttle_combined { "Comb." } else { "Split" })
+                    .description("Engine Master, Cold Start, Split Throttle, Engine 1-4 Shutoffs, Reversers & Taxi Reverse"),
+                Row::submenu("Helicopter Flight")
+                    .detail(heli_mode)
+                    .description("Hover (Easy) vs Manual (Realistic) preset, Controls Tutorial, Rotor RPM & Tail Rotor"),
+                Row::submenu("Countermeasures & Haptics")
+                    .detail(if s.rwr_active { "RWR!" } else { "ready" })
+                    .description("IR Flares, Chaff, RWR alerts & DualSense Flight Haptics bridge"),
+                Row::submenu("Instrument Panel & HUD")
+                    .description("Shortcut to live Scaleform Instrument Panel, panel corner & Flight Ceiling"),
+            ],
+        )
+    }
+
+    fn build_sys_fighter(&self) -> Page {
+        let c = self.flyer_cfg();
+        let s = systems::status();
+        Page::new(
+            PAGE_SYS_FIGHTER,
+            "Fighter & Aero",
+            vec![
                 Row::toggle("2-Stage Afterburner Switch", c.sys_ab_switch).description(
                     "Jets: Dry MIL caps thrust (~80%) & hides plume until Afterburner switch is ON (>50% throttle = Wet AB)",
                 ),
@@ -869,7 +913,7 @@ impl ToolsMenu {
                     "Live Afterburner switch (also bindable to any HOTAS button in HOTAS -> Buttons)",
                 ),
                 Row::toggle("Afterburner: Hold Mode", c.sys_ab_hold).description(
-                    "Off: HOTAS Afterburner button toggles Dry/Wet. On: Wet AB only while switch/button is held",
+                    "Off: HOTAS Afterburner button toggles Dry/Wet. On: Wet AB only while held",
                 ),
                 Row::action("Wet AB Thrust Boost")
                     .detail(format!("{}%", c.sys_ab_boost))
@@ -888,16 +932,7 @@ impl ToolsMenu {
                 ),
                 Row::action("Flaps Stage")
                     .detail(systems::flaps_stage_label(s.flaps_stage))
-                    .description("Cycles flaps (0% / 33% / 66% / 100%) — deflects wing surfaces & adds low-speed lift + drag"),
-                Row::toggle("Thrust Reversers", s.rev_thrust_on).description(
-                    "Engages native reverse thrust (+0x10D) & braking force on jets and multi-engine airliners",
-                ),
-                Row::toggle("Reversers: Hold Mode", c.sys_rev_hold).description(
-                    "Off: HOTAS Thrust Reversers button toggles. On: active only while held",
-                ),
-                Row::toggle("Plane Taxi Reverse Gear", s.taxi_rev_on).description(
-                    "Engages ground runway reverse gear for backing up planes cleanly (also bindable on HOTAS -> Buttons)",
-                ),
+                    .description("Cycles flaps (0% / 33% / 66% / 100%) - deflects wing surfaces & adds low-speed lift + drag"),
                 Row::toggle("G-Limiter Override (FBW Off)", s.glim_override).description(
                     "F-18 stick paddle: disables Comp20 FBW & Comp19 rate limiters for raw control authority",
                 ),
@@ -913,35 +948,40 @@ impl ToolsMenu {
                 Row::action("Over-G Hold Time")
                     .detail(format!("{:.1} s", c.sys_overg_secs as f32 / 10.0))
                     .description("Seconds above G-Limit before structural failure occurs"),
-                Row::action("Deploy IR Flares")
-                    .detail(if s.flares_active { "ACTIVE" } else { "ready" })
-                    .description("Launches IR flare bursts & seduces incoming homing missiles off your aircraft"),
-                Row::action("Deploy Chaff")
-                    .detail(if s.chaff_active { "ACTIVE" } else { "ready" })
-                    .description("Launches chaff cloud & breaks homing missile radar lock immediately"),
-                Row::toggle("Countermeasures: All Aircraft", c.sys_cm_all_aircraft).description(
-                    "On: allow Flares/Chaff on any aircraft. Off: jets/military aircraft only",
-                ),
-                Row::toggle("Heli: Manual Rotor RPM", s.heli_gov_off).description(
-                    "On: disables rotor governor so you control RPM directly via preset or HOTAS Rotor RPM Axis",
-                ),
-                Row::action("Heli Manual RPM Target")
-                    .detail(format!("{:.0}%", s.heli_rpm_target * 100.0))
-                    .description("Cycles manual helicopter rotor RPM (100% / 80% / 60% / 40% / 20% / 0% autorotation)"),
-                Row::action("Heli Tail-Rotor Authority")
-                    .detail(format!("{}%", c.sys_heli_tail_auth))
-                    .description("Scales helicopter tail-rotor yaw authority (50% - 200%)"),
-                Row::toggle("Heli: Cut Tail Rotor", s.heli_tail_cut).description(
-                    "Simulates tail-rotor failure & realistic main-rotor torque spinout for practice",
-                ),
-                Row::toggle("DualSense Flight Haptics", c.sys_ds_haptics).description(
-                    "Streams live turbulence, G-load, Afterburner & Mach buffet to DualSense Options v0.3.9+",
-                ),
+            ],
+        )
+    }
+
+    fn build_sys_airliner(&self) -> Page {
+        let c = self.flyer_cfg();
+        let s = systems::status();
+        let eng_row = |idx: usize, name: &str| {
+            let on = !systems::is_engine_off(idx);
+            Row::toggle(name, on).description(
+                "On = running, Off = shut down individually (spins fan/prop down to stop & adds asymmetric yaw)",
+            )
+        };
+        Page::new(
+            PAGE_SYS_AIRLINER,
+            "Airliner & Eng",
+            vec![
                 Row::toggle("Engine Master Switch", !s.engine_master_off).description(
-                    "Turns all helicopter/plane engines ON or OFF (pairs with Manual Cold Start)",
+                    "Turns all aircraft engines ON or OFF (pairs with Manual Cold Start)",
                 ),
                 Row::toggle("Manual Engine Cold Start", c.sys_cold_start).description(
-                    "Opt-in: keeps aircraft engines/rotors OFF when you climb in until you flip Engine Master ON",
+                    "Opt-in: keeps aircraft engines OFF when you climb in until you flip Engine Master ON",
+                ),
+                Row::toggle("Throttle Levers: Combined", c.throttle_combined).description(
+                    "On: both levers locked together. Off: Split Left & Right levers drive left/right engines independently",
+                ),
+                Row::toggle("Thrust Reversers", s.rev_thrust_on).description(
+                    "Engages native reverse thrust (+0x10D) & strong runway braking with zero forward creep",
+                ),
+                Row::toggle("Reversers: Hold Mode", c.sys_rev_hold).description(
+                    "Off: HOTAS Thrust Reversers button toggles. On: active only while held",
+                ),
+                Row::toggle("Plane Taxi Reverse Gear", s.taxi_rev_on).description(
+                    "Releases wheel brakes & powers the plane smoothly backward on the tarmac (4-6.5 m/s + Yaw steering)",
                 ),
                 eng_row(0, "Engine 1 Running"),
                 eng_row(1, "Engine 2 Running"),
@@ -951,18 +991,123 @@ impl ToolsMenu {
         )
     }
 
-    fn systems_event(&mut self, g: &Game<'_>, menu: &mut Menu, row: usize, on: Option<bool>) {
+    fn build_sys_heli(&self) -> Page {
+        let c = self.flyer_cfg();
+        let s = systems::status();
+        let manual = c.heli_is_manual();
+        Page::new(
+            PAGE_SYS_HELI,
+            "Heli Flight",
+            vec![
+                Row::action("Flight Mode Preset")
+                    .detail(if manual { "Manual (Real)" } else { "Hover (Easy)" })
+                    .description(
+                        "Toggles all heli realism options at once: Manual = Centre Hover OFF + Manual Rotor RPM + Cold Start; Hover = Easy defaults",
+                    ),
+                Row::submenu("Helicopter Controls Tutorial")
+                    .detail("Guide")
+                    .description("Concise pilot guide on flying helicopters in Manual mode (Collective, Cyclic, Pedals, RPM & Autorotation)"),
+                Row::toggle("Heli: Centre Hovers (Easy)", c.heli_centre).description(
+                    "On: mid-throttle hovers automatically. Off: full-range manual collective (back = down, forward = up)",
+                ),
+                Row::toggle("Manual Rotor RPM (Gov Off)", s.heli_gov_off).description(
+                    "On: disables auto governor so you manage rotor RPM via preset or HOTAS Rotor RPM Axis",
+                ),
+                Row::action("Manual Rotor RPM Target")
+                    .detail(format!("{:.0}%", s.heli_rpm_target * 100.0))
+                    .description("Cycles manual helicopter rotor RPM (100% / 80% / 60% / 40% / 20% / 0% autorotation)"),
+                Row::action("Tail-Rotor Authority")
+                    .detail(format!("{}%", c.sys_heli_tail_auth))
+                    .description("Scales helicopter tail-rotor yaw authority (50% - 200%)"),
+                Row::toggle("Cut Tail Rotor (Failure)", s.heli_tail_cut).description(
+                    "Simulates tail-rotor loss & realistic main-rotor torque spinout for emergency practice",
+                ),
+                Row::toggle("Engine Master Switch", !s.engine_master_off).description(
+                    "Starts or shuts down helicopter engines & main rotor spool-up",
+                ),
+                Row::toggle("Manual Engine Cold Start", c.sys_cold_start).description(
+                    "Keeps helicopter rotors stopped when you board until you flip Engine Master ON",
+                ),
+            ],
+        )
+    }
+
+    fn build_heli_tutorial(&self) -> Page {
+        Page::new(
+            PAGE_HELI_TUTORIAL,
+            "Heli Tutorial",
+            vec![
+                Row::action("1. Cold Start & RPM")
+                    .detail("Start")
+                    .description("Flip Engine Master ON, set Rotor RPM to 100% (or Gov Auto), wait for rotors to reach full speed before lifting."),
+                Row::action("2. Collective (Throttle)")
+                    .detail("Lift")
+                    .description("Controls rotor blade pitch (vertical lift). In Manual mode there is no auto-hover: raise smoothly to climb, lower gently to descend."),
+                Row::action("3. Cyclic (Stick X / Y)")
+                    .detail("Tilt")
+                    .description("Tilts the rotor disc forward, back, left, or right. Use tiny fingertip nudges; big stick inputs cause over-correction."),
+                Row::action("4. Anti-Torque Pedals")
+                    .detail("Yaw")
+                    .description("Twist stick or rudder pedals counter main-rotor torque. Raising collective adds torque, so add opposite pedal to hold heading."),
+                Row::action("5. Hover & Trans. Lift")
+                    .detail("Takeoff")
+                    .description("Hover needs small collective + pedal balance. Moving forward above ~15 kt adds Translational Lift, so reduce collective slightly."),
+                Row::action("6. Vortex Ring State")
+                    .detail("Warning")
+                    .description("Never drop straight down fast at zero airspeed. If sink rate spikes, pitch nose forward out of your own downwash instead of pulling max collective."),
+                Row::action("7. Engine / Tail Failure")
+                    .detail("Emerg.")
+                    .description("Engine out: lower collective to keep rotor spinning, glide forward, flare near ground. Tail rotor out: cut collective to stop spin & gain airspeed."),
+            ],
+        )
+    }
+
+    fn build_sys_combat(&self) -> Page {
+        let c = self.flyer_cfg();
+        let s = systems::status();
+        Page::new(
+            PAGE_SYS_COMBAT,
+            "Countermeasures",
+            vec![
+                Row::action("Deploy IR Flares")
+                    .detail(if s.flares_active { "ACTIVE" } else { "ready" })
+                    .description("Launches IR flare bursts & seduces incoming homing missiles off your aircraft"),
+                Row::action("Deploy Chaff")
+                    .detail(if s.chaff_active { "ACTIVE" } else { "ready" })
+                    .description("Launches chaff cloud & breaks homing missile radar lock immediately"),
+                Row::toggle("Countermeasures: All Aircraft", c.sys_cm_all_aircraft).description(
+                    "On: allow Flares/Chaff on any aircraft. Off: jets/military aircraft only",
+                ),
+                Row::toggle("DualSense Flight Haptics", c.sys_ds_haptics).description(
+                    "Streams live turbulence, G-load, Afterburner & Mach buffet to DualSense Options v0.3.9+",
+                ),
+            ],
+        )
+    }
+
+    fn systems_hub_event(&mut self, g: &Game<'_>, menu: &mut Menu, row: usize) {
+        match row {
+            ROW_SYS_HUB_FIGHTER => menu.push(self.build_sys_fighter()),
+            ROW_SYS_HUB_AIRLINER => menu.push(self.build_sys_airliner()),
+            ROW_SYS_HUB_HELI => menu.push(self.build_sys_heli()),
+            ROW_SYS_HUB_COMBAT => menu.push(self.build_sys_combat()),
+            ROW_SYS_HUB_HUD => menu.push(self.build_flight(g)),
+            ROW_SYS_HUB_STATUS | _ => {}
+        }
+    }
+
+    fn sys_fighter_event(&mut self, g: &Game<'_>, menu: &mut Menu, row: usize, on: Option<bool>) {
         match (row, on) {
-            (ROW_SYS_AB_SWITCH, Some(on)) => {
+            (ROW_FGT_AB_SWITCH, Some(on)) => {
                 self.set_fly(g, |c| c.sys_ab_switch = on);
                 let _ = g.notify(if on { "2-Stage Afterburner: ON (Dry MIL / Wet AB)" } else { "2-Stage Afterburner: OFF (vanilla)" });
             }
-            (ROW_SYS_AB_LIVE, Some(on)) => {
+            (ROW_FGT_AB_LIVE, Some(on)) => {
                 systems::set_afterburner_on(on);
                 let _ = g.notify(if on { "Afterburner: WET AB ARMED" } else { "Afterburner: DRY MIL" });
             }
-            (ROW_SYS_AB_HOLD, Some(on)) => self.set_fly(g, |c| c.sys_ab_hold = on),
-            (ROW_SYS_AB_BOOST, None) => {
+            (ROW_FGT_AB_HOLD, Some(on)) => self.set_fly(g, |c| c.sys_ab_hold = on),
+            (ROW_FGT_AB_BOOST, None) => {
                 let next = {
                     let cur = self.flyer_cfg().sys_ab_boost;
                     let k = fly::AB_BOOST_STEPS.iter().position(|&v| v == cur).map(|k| k + 1).unwrap_or(0);
@@ -971,11 +1116,11 @@ impl ToolsMenu {
                 self.set_fly(g, |c| c.sys_ab_boost = next);
                 let _ = g.notify(&format!("Wet AB Thrust Boost: {next}%"));
             }
-            (ROW_SYS_MACH_CONE, Some(on)) => {
+            (ROW_FGT_MACH_CONE, Some(on)) => {
                 self.set_fly(g, |c| c.sys_mach_cone = on);
                 let _ = g.notify(if on { "Mach Vapor Cone & Boom: ON" } else { "Mach Vapor Cone & Boom: OFF" });
             }
-            (ROW_SYS_MACH_SPEED, None) => {
+            (ROW_FGT_MACH_SPEED, None) => {
                 let next = {
                     let cur = self.flyer_cfg().sys_mach_speed;
                     let k = fly::MACH_SPEED_STEPS.iter().position(|&v| v == cur).map(|k| k + 1).unwrap_or(0);
@@ -984,38 +1129,25 @@ impl ToolsMenu {
                 self.set_fly(g, |c| c.sys_mach_speed = next);
                 let _ = g.notify(&format!("Mach Cone Speed: {next} m/s"));
             }
-            (ROW_SYS_AIRBRAKE_LIVE, Some(on)) => {
+            (ROW_FGT_AIRBRAKE_LIVE, Some(on)) => {
                 systems::set_airbrake_btn(on);
                 let _ = g.notify(if on { "Airbrake: DEPLOYED" } else { "Airbrake: RETRACTED" });
             }
-            (ROW_SYS_AIRBRAKE_HOLD, Some(on)) => self.set_fly(g, |c| c.sys_airbrake_hold = on),
-            (ROW_SYS_FLAPS_STAGE, None) => {
+            (ROW_FGT_AIRBRAKE_HOLD, Some(on)) => self.set_fly(g, |c| c.sys_airbrake_hold = on),
+            (ROW_FGT_FLAPS_STAGE, None) => {
                 let s = systems::cycle_flaps();
                 let _ = g.notify(&format!("Flaps: {}", systems::flaps_stage_label(s)));
             }
-            (ROW_SYS_REV_LIVE, Some(on)) => {
-                systems::set_rev_thrust(on);
-                let _ = g.notify(if on { "Thrust Reversers: ENGAGED" } else { "Thrust Reversers: STOWED" });
-            }
-            (ROW_SYS_REV_HOLD, Some(on)) => self.set_fly(g, |c| c.sys_rev_hold = on),
-            (ROW_SYS_TAXI_REV, Some(on)) => {
-                systems::set_taxi_rev(on);
-                let _ = g.notify(if on {
-                    "Plane Taxi Reverse Gear: ENGAGED"
-                } else {
-                    "Plane Taxi Reverse Gear: OFF"
-                });
-            }
-            (ROW_SYS_GLIM_LIVE, Some(on)) => {
+            (ROW_FGT_GLIM_LIVE, Some(on)) => {
                 systems::set_glim_override(on);
                 let _ = g.notify(if on { "G-Limiter: OVERRIDE (FBW OFF)" } else { "G-Limiter: NORMAL (FBW ON)" });
             }
-            (ROW_SYS_GLIM_HOLD, Some(on)) => self.set_fly(g, |c| c.sys_glim_hold = on),
-            (ROW_SYS_OVERG_BREAK, Some(on)) => {
+            (ROW_FGT_GLIM_HOLD, Some(on)) => self.set_fly(g, |c| c.sys_glim_hold = on),
+            (ROW_FGT_OVERG_BREAK, Some(on)) => {
                 self.set_fly(g, |c| c.sys_overg_break = on);
                 let _ = g.notify(if on { "Airframe Over-G Breakup: ON" } else { "Airframe Over-G Breakup: OFF" });
             }
-            (ROW_SYS_OVERG_LIMIT, None) => {
+            (ROW_FGT_OVERG_LIMIT, None) => {
                 let next = {
                     let cur = self.flyer_cfg().sys_overg_limit;
                     let k = fly::OVERG_LIMIT_STEPS.iter().position(|&v| v == cur).map(|k| k + 1).unwrap_or(0);
@@ -1024,7 +1156,7 @@ impl ToolsMenu {
                 self.set_fly(g, |c| c.sys_overg_limit = next);
                 let _ = g.notify(&format!("Over-G Limit: {:.1} G", next as f32 / 10.0));
             }
-            (ROW_SYS_OVERG_SECS, None) => {
+            (ROW_FGT_OVERG_SECS, None) => {
                 let next = {
                     let cur = self.flyer_cfg().sys_overg_secs;
                     let k = fly::OVERG_SECS_STEPS.iter().position(|&v| v == cur).map(|k| k + 1).unwrap_or(0);
@@ -1033,31 +1165,83 @@ impl ToolsMenu {
                 self.set_fly(g, |c| c.sys_overg_secs = next);
                 let _ = g.notify(&format!("Over-G Hold Time: {:.1} s", next as f32 / 10.0));
             }
-            (ROW_SYS_FLARES_NOW, None) => {
-                if systems::deploy_flares(g.now_ms()) {
-                    let _ = g.notify("Countermeasures: IR FLARES!");
-                } else {
-                    let _ = g.notify("Flares on cooldown or not in aircraft");
-                }
+            _ => {}
+        }
+        Self::refresh(menu, self.build_sys_fighter());
+    }
+
+    fn sys_airliner_event(&mut self, g: &Game<'_>, menu: &mut Menu, row: usize, on: Option<bool>) {
+        match (row, on) {
+            (ROW_AIR_ENG_MASTER, Some(on)) => {
+                systems::set_engine_master_off(!on, false);
+                let _ = g.notify(if on { "Engine Master: ON (starting)" } else { "Engine Master: OFF" });
             }
-            (ROW_SYS_CHAFF_NOW, None) => {
-                if systems::deploy_chaff(g.now_ms()) {
-                    let _ = g.notify("Countermeasures: CHAFF!");
-                } else {
-                    let _ = g.notify("Chaff on cooldown or not in aircraft");
-                }
+            (ROW_AIR_COLD_START, Some(on)) => {
+                self.set_fly(g, |c| c.sys_cold_start = on);
+                let _ = g.notify(if on { "Manual Engine Cold Start: ON" } else { "Manual Engine Cold Start: OFF" });
             }
-            (ROW_SYS_CM_ALL, Some(on)) => self.set_fly(g, |c| c.sys_cm_all_aircraft = on),
-            (ROW_SYS_HELI_GOV, Some(on)) => {
+            (ROW_AIR_SPLIT_THR, Some(on)) => {
+                self.set_fly(g, |c| c.throttle_combined = on);
+                let _ = g.notify(if on {
+                    "Throttle Levers: Combined (locked)"
+                } else {
+                    "Throttle Levers: Split (Left & Right independent)"
+                });
+            }
+            (ROW_AIR_REV_LIVE, Some(on)) => {
+                systems::set_rev_thrust(on);
+                let _ = g.notify(if on { "Thrust Reversers: ENGAGED" } else { "Thrust Reversers: STOWED" });
+            }
+            (ROW_AIR_REV_HOLD, Some(on)) => self.set_fly(g, |c| c.sys_rev_hold = on),
+            (ROW_AIR_TAXI_REV, Some(on)) => {
+                systems::set_taxi_rev(on);
+                let _ = g.notify(if on {
+                    "Plane Taxi Reverse Gear: ENGAGED"
+                } else {
+                    "Plane Taxi Reverse Gear: OFF"
+                });
+            }
+            (ROW_AIR_ENG1, Some(on)) => systems::set_engine_off(0, !on),
+            (ROW_AIR_ENG2, Some(on)) => systems::set_engine_off(1, !on),
+            (ROW_AIR_ENG3, Some(on)) => systems::set_engine_off(2, !on),
+            (ROW_AIR_ENG4, Some(on)) => systems::set_engine_off(3, !on),
+            _ => {}
+        }
+        Self::refresh(menu, self.build_sys_airliner());
+    }
+
+    fn sys_heli_event(&mut self, g: &Game<'_>, menu: &mut Menu, row: usize, on: Option<bool>) {
+        match (row, on) {
+            (ROW_HELI_MODE, None) => {
+                let next_manual = !self.flyer_cfg().heli_is_manual();
+                self.set_fly(g, |c| c.set_heli_flight_mode(next_manual));
+                systems::set_heli_gov_off(next_manual);
+                let _ = g.notify(if next_manual {
+                    "Heli Mode: MANUAL (Realistic - Hover Off, Manual RPM, Cold Start)"
+                } else {
+                    "Heli Mode: HOVER (Easy - Centre Hover, Auto Governor)"
+                });
+                Self::refresh(menu, self.build_sys_heli());
+                return;
+            }
+            (ROW_HELI_TUTORIAL, None) => {
+                menu.push(self.build_heli_tutorial());
+                return;
+            }
+            (ROW_HELI_CENTRE, Some(on)) => {
+                self.set_fly(g, |c| c.heli_centre = on);
+                let _ = g.notify(if on { "Heli Centre Hover: ON (Easy)" } else { "Heli Centre Hover: OFF (Manual Collective)" });
+            }
+            (ROW_HELI_GOV, Some(on)) => {
                 self.set_fly(g, |c| c.sys_heli_gov_off = on);
                 systems::set_heli_gov_off(on);
                 let _ = g.notify(if on { "Heli Rotor Governor: OFF (Manual RPM)" } else { "Heli Rotor Governor: AUTO" });
             }
-            (ROW_SYS_HELI_RPM, None) => {
+            (ROW_HELI_RPM, None) => {
                 let pct = systems::cycle_heli_rpm_pct();
                 let _ = g.notify(&format!("Heli Manual Rotor RPM: {pct}%"));
             }
-            (ROW_SYS_HELI_TAIL_AUTH, None) => {
+            (ROW_HELI_TAIL_AUTH, None) => {
                 let next = {
                     let cur = self.flyer_cfg().sys_heli_tail_auth;
                     let k = fly::TAIL_AUTH_STEPS.iter().position(|&v| v == cur).map(|k| k + 1).unwrap_or(0);
@@ -1066,30 +1250,47 @@ impl ToolsMenu {
                 self.set_fly(g, |c| c.sys_heli_tail_auth = next);
                 let _ = g.notify(&format!("Heli Tail-Rotor Authority: {next}%"));
             }
-            (ROW_SYS_HELI_TAIL_CUT, Some(on)) => {
+            (ROW_HELI_TAIL_CUT, Some(on)) => {
                 systems::set_heli_tail_cut(on);
                 let _ = g.notify(if on { "Tail Rotor: FAILED (Cut)" } else { "Tail Rotor: RESTORED" });
             }
-            (ROW_SYS_DS_HAPTICS, Some(on)) => {
-                self.set_fly(g, |c| c.sys_ds_haptics = on);
-                let _ = g.notify(if on { "DualSense Flight Haptics: ON" } else { "DualSense Flight Haptics: OFF" });
-            }
-            (ROW_SYS_ENG_MASTER, Some(on)) => {
+            (ROW_HELI_ENG_MASTER, Some(on)) => {
                 systems::set_engine_master_off(!on, false);
-                let _ = g.notify(if on { "Engine Master: ON (starting)" } else { "Engine Master: OFF" });
+                let _ = g.notify(if on { "Engine Master: ON (spooling rotors)" } else { "Engine Master: OFF" });
             }
-            (ROW_SYS_COLD_START, Some(on)) => {
+            (ROW_HELI_COLD_START, Some(on)) => {
                 self.set_fly(g, |c| c.sys_cold_start = on);
                 let _ = g.notify(if on { "Manual Engine Cold Start: ON" } else { "Manual Engine Cold Start: OFF" });
             }
-            (ROW_SYS_ENG1, Some(on)) => systems::set_engine_off(0, !on),
-            (ROW_SYS_ENG2, Some(on)) => systems::set_engine_off(1, !on),
-            (ROW_SYS_ENG3, Some(on)) => systems::set_engine_off(2, !on),
-            (ROW_SYS_ENG4, Some(on)) => systems::set_engine_off(3, !on),
-            (ROW_SYS_STATUS, None) => {}
             _ => {}
         }
-        Self::refresh(menu, self.build_systems());
+        Self::refresh(menu, self.build_sys_heli());
+    }
+
+    fn sys_combat_event(&mut self, g: &Game<'_>, menu: &mut Menu, row: usize, on: Option<bool>) {
+        match (row, on) {
+            (ROW_CMB_FLARES_NOW, None) => {
+                if systems::deploy_flares(g.now_ms()) {
+                    let _ = g.notify("Countermeasures: IR FLARES!");
+                } else {
+                    let _ = g.notify("Flares on cooldown or not in aircraft");
+                }
+            }
+            (ROW_CMB_CHAFF_NOW, None) => {
+                if systems::deploy_chaff(g.now_ms()) {
+                    let _ = g.notify("Countermeasures: CHAFF!");
+                } else {
+                    let _ = g.notify("Chaff on cooldown or not in aircraft");
+                }
+            }
+            (ROW_CMB_CM_ALL, Some(on)) => self.set_fly(g, |c| c.sys_cm_all_aircraft = on),
+            (ROW_CMB_DS_HAPTICS, Some(on)) => {
+                self.set_fly(g, |c| c.sys_ds_haptics = on);
+                let _ = g.notify(if on { "DualSense Flight Haptics: ON" } else { "DualSense Flight Haptics: OFF" });
+            }
+            _ => {}
+        }
+        Self::refresh(menu, self.build_sys_combat());
     }
 
     fn build_axis(&self) -> Page {
@@ -1428,8 +1629,15 @@ impl MenuHandler for ToolsMenu {
             } => {
                 menu.push(self.build_fly(g));
             }
-            Event::Selected { page: PAGE_SYSTEMS, row } => self.systems_event(g, menu, row, None),
-            Event::Toggled { page: PAGE_SYSTEMS, row, on } => self.systems_event(g, menu, row, Some(on)),
+            Event::Selected { page: PAGE_SYSTEMS, row } => self.systems_hub_event(g, menu, row),
+            Event::Selected { page: PAGE_SYS_FIGHTER, row } => self.sys_fighter_event(g, menu, row, None),
+            Event::Toggled { page: PAGE_SYS_FIGHTER, row, on } => self.sys_fighter_event(g, menu, row, Some(on)),
+            Event::Selected { page: PAGE_SYS_AIRLINER, row } => self.sys_airliner_event(g, menu, row, None),
+            Event::Toggled { page: PAGE_SYS_AIRLINER, row, on } => self.sys_airliner_event(g, menu, row, Some(on)),
+            Event::Selected { page: PAGE_SYS_HELI, row } => self.sys_heli_event(g, menu, row, None),
+            Event::Toggled { page: PAGE_SYS_HELI, row, on } => self.sys_heli_event(g, menu, row, Some(on)),
+            Event::Selected { page: PAGE_SYS_COMBAT, row } => self.sys_combat_event(g, menu, row, None),
+            Event::Toggled { page: PAGE_SYS_COMBAT, row, on } => self.sys_combat_event(g, menu, row, Some(on)),
             Event::Selected { page: PAGE_FLY, row } => self.fly_event(g, menu, row, None),
             Event::Toggled { page: PAGE_FLY, row, on } => self.fly_event(g, menu, row, Some(on)),
             Event::Selected { page: PAGE_AXES, row } => {
@@ -1531,13 +1739,31 @@ impl MenuHandler for ToolsMenu {
         if self.learn.is_some() {
             self.learn_tick(g, menu, now);
         }
-        if matches!(page, Some(PAGE_FLY | PAGE_AXIS | PAGE_AXES | PAGE_BUTTONS | PAGE_SYSTEMS)) && now >= self.hotas_due {
+        if matches!(
+            page,
+            Some(
+                PAGE_FLY
+                    | PAGE_AXIS
+                    | PAGE_AXES
+                    | PAGE_BUTTONS
+                    | PAGE_SYSTEMS
+                    | PAGE_SYS_FIGHTER
+                    | PAGE_SYS_AIRLINER
+                    | PAGE_SYS_HELI
+                    | PAGE_SYS_COMBAT
+            )
+        ) && now >= self.hotas_due
+        {
             self.hotas_due = now + HOTAS_REFRESH_MS;
             let p = match page {
                 Some(PAGE_FLY) => self.build_fly(g),
                 Some(PAGE_AXIS) => self.build_axis(),
                 Some(PAGE_AXES) => self.build_axes(),
                 Some(PAGE_SYSTEMS) => self.build_systems(),
+                Some(PAGE_SYS_FIGHTER) => self.build_sys_fighter(),
+                Some(PAGE_SYS_AIRLINER) => self.build_sys_airliner(),
+                Some(PAGE_SYS_HELI) => self.build_sys_heli(),
+                Some(PAGE_SYS_COMBAT) => self.build_sys_combat(),
                 _ => self.build_buttons(),
             };
             Self::refresh(menu, p);
@@ -1591,6 +1817,7 @@ mod tests {
             "HOTAS Axes", "HOTAS Buttons", "Yaw (Rudder)", "Throttle (Left)",
             "Throttle Right", "Camera Orbit X", "Camera Orbit Y",
             "Airbrake Axis", "Flaps Axis", "Heli Rotor RPM", "Flight Systems",
+            "Fighter & Aero", "Airliner & Eng", "Heli Flight", "Heli Tutorial", "Countermeasures",
         ] {
             assert!(title_px(t) <= TITLE_PX, "{t}");
         }

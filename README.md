@@ -4,21 +4,24 @@ Everything for flying in one menu (F10, rebindable):
 
 - **Flight Ceiling & Live Instrument Panel HUD**: cleanly bypasses GTA VI's 700 m player ceiling,
   2,450 m fallback ceiling, and zone ceilings for your aircraft, keeps engines from stalling or
-  taking damage up high, optionally mutes stall alarms, boosts climb, and renders an always-on
-  60 FPS Scaleform Aircraft Instrument Panel (Bottom-Right / Top-Right / Bottom-Left) showing live
-  IAS (KT & m/s), Mach bar, G-load, MSL / AGL / V/S, per-engine live RPM % bars (`E1..E4`),
-  Airbrake & Flaps bars, and active status badges (`AB:MIL/ARM/WET`, `REV THR`, `TAXI REV`,
-  `GLIM`, `ENG OFF`, `RWR!`, `TAIL OUT`).
-- **Flight Systems**: 2-stage fighter afterburner switch (Dry MIL vs Wet AB), transonic Mach shock
-  vapor cone & sonic boom, 3D animated airbrake and staged/analog flaps (`0 / 33 / 66 / 100%`),
-  multi-engine split throttle differential thrust & yaw, instant individual Engine 1–4 shutoffs &
-  restarts, zero-creep airliner thrust reversers, dedicated Plane Taxi Reverse Gear, F-18 G-Limiter
-  Override paddle, optional Airframe Over-G structural breakup, homing-missile-defeating IR Flares
-  & Chaff with RWR alert, helicopter direct Rotor RPM / governor, tail-rotor authority & failure
-  practice, Engine Master + Manual Cold Start, plane ground-taxi nosewheel steering via HOTAS Yaw,
-  and live DualSense turbulence/G-load/afterburner/Mach haptics bridge (`DualSense Options
-  v0.3.9+`) — all configurable in-game (`F10 > Flight Systems`) or in the collapsible Launcher UI
-  and mappable to HOTAS axes & buttons.
+  taking damage up high, optionally mutes stall alarms, boosts climb, and renders an aircraft-only
+  60 FPS Scaleform Instrument Panel (Bottom-Right / Top-Right / Bottom-Left; automatically hidden
+  in cars/boats/on foot) showing live IAS (KT & m/s), Mach bar, G-load, MSL / AGL / V/S,
+  per-engine live RPM % bars (`E1..E4`), Airbrake & Flaps bars, and active status badges
+  (`AB:MIL/ARM/WET`, `REV THR`, `TAXI REV`, `GLIM`, `ENG OFF`, `RWR!`, `TAIL OUT`).
+- **Flight Systems (Grouped)**: organized into **Fighter & Aero**, **Airliner & Engines**,
+  **Helicopter Flight** (with one-click **Hover (Easy)** vs **Manual (Realistic)** preset +
+  built-in **Helicopter Controls Tutorial**), and **Countermeasures** — including 2-stage fighter
+  afterburner switch (Dry MIL vs Wet AB), transonic Mach shock vapor cone & sonic boom, 3D
+  animated airbrake and staged/analog flaps (`0 / 33 / 66 / 100%`), multi-engine split throttle
+  differential thrust & yaw, independent Engine 1–4 shutoffs & restarts with per-engine 3D fan
+  spin-down, zero-creep airliner thrust reversers, authoritative Plane Taxi Reverse Gear pushback,
+  F-18 G-Limiter Override paddle, optional Airframe Over-G structural breakup, homing-missile-defeating
+  IR Flares & Chaff with RWR alert, helicopter direct Rotor RPM / governor, tail-rotor authority &
+  failure practice, Engine Master + Manual Cold Start, plane ground-taxi nosewheel steering via
+  HOTAS Yaw, and live DualSense turbulence/G-load/afterburner/Mach haptics bridge (`DualSense
+  Options v0.3.9+`) — all configurable in-game (`F10 > Flight Systems`) or in the collapsible
+  Launcher UI and mappable to HOTAS axes & buttons.
 - **My Hangar**: register aircraft as yours and save parking spots (airstrips, the airport,
   helipads). Each owned aircraft waits on its spot across restarts.
 - **HOTAS**: fly planes and helicopters with a joystick and throttle (Saitek/Logitech X-56 Rhino

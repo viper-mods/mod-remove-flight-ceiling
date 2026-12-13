@@ -580,6 +580,53 @@
     padding: 2px 2px 0 2px;
   }
   .toolbar-btns { display: inline-flex; gap: 6px; align-items: center; }
+  .preset-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 10px;
+    border-radius: 8px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+  }
+  .preset-btns { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+  .btn.preset-active {
+    background: linear-gradient(135deg, rgba(34, 211, 238, 0.28), rgba(52, 211, 153, 0.24));
+    border-color: var(--cyan);
+    color: #fff;
+    font-weight: 700;
+  }
+  .tut-box {
+    margin-top: 8px;
+    background: rgba(10, 14, 24, 0.85);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 9px 11px;
+  }
+  .tut-box summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--cyan);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .tut-box summary::-webkit-details-marker { display: none; }
+  .tut-list {
+    margin: 8px 0 0 0;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--text-dim);
+    line-height: 1.45;
+  }
+  .tut-list strong { color: var(--text); }
 
   .save-bar {
     position: fixed;
@@ -610,7 +657,7 @@
 
   <!-- Quick toolbar: Expand / Collapse all sections -->
   <div class="toolbar">
-    <span class="badge live">Aircraft Tools v0.6.2 &middot; Click any section header to fold</span>
+    <span class="badge live">Aircraft Tools v0.6.3 &middot; Click any section header to fold</span>
     <div class="toolbar-btns">
       <button type="button" id="expandAllBtn" class="btn">Expand All</button>
       <button type="button" id="collapseAllBtn" class="btn">Collapse All</button>
@@ -637,10 +684,10 @@
     <div id="devList" class="dev-list"></div>
   </details>
 
-  <!-- 2. HOTAS & Flight Toggles -->
+  <!-- 2. HOTAS Core Controls -->
   <details class="fold" open>
     <summary>
-      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">HOTAS Flight Controls</span></span>
+      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">HOTAS Core Controls</span></span>
       <span class="fold-right"><button type="button" id="resetX56Btn" class="btn">Reset to X-56 Defaults</button></span>
     </summary>
     <div class="toggle-list">
@@ -657,30 +704,8 @@
       <div class="divider"></div>
       <div class="toggle-row">
         <div class="toggle-copy">
-          <strong>Helicopter: Centre Hovers</strong>
-          <span>On: throttle lever middle holds altitude, forward climbs, back descends. Off: lever is 0–100% climb power</span>
-        </div>
-        <label class="switch">
-          <input id="hotas_heli_centre" type="checkbox" checked />
-          <span class="track"><span class="thumb"></span></span>
-        </label>
-      </div>
-      <div class="divider"></div>
-      <div class="toggle-row">
-        <div class="toggle-copy">
-          <strong>X-56 Split Throttle: Combined (Locked)</strong>
-          <span>On: Left (Axis 0 / X) and Right (Axis 1 / Y) throttle levers act as one unified Throttle / Collective. Off: Left and Right levers bind independently</span>
-        </div>
-        <label class="switch">
-          <input id="hotas_throttle_combined" type="checkbox" checked />
-          <span class="track"><span class="thumb"></span></span>
-        </label>
-      </div>
-      <div class="divider"></div>
-      <div class="toggle-row">
-        <div class="toggle-copy">
           <strong>Follow Camera (Auto-Recenter)</strong>
-          <span>On: releasing the Camera Orbit thumb stick smoothly snaps the camera back behind the aircraft. Off: free orbit stays where you looked (also toggleable mid-flight via Button Bindings)</span>
+          <span>On: releasing the Camera Orbit thumb stick smoothly snaps the camera back behind the aircraft. Off: free orbit stays where you looked</span>
         </div>
         <label class="switch">
           <input id="hotas_cam_follow" type="checkbox" checked />
@@ -690,11 +715,11 @@
     </div>
   </details>
 
-  <!-- 2b. Flight Systems (v0.6.1): Afterburner, Mach Cone, Airbrake, Flaps, Multi-Engine, Reversers -->
-  <details class="fold" open>
+  <!-- 3. Fixed-Wing & Fighter Systems -->
+  <details class="fold">
     <summary>
-      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">Flight Systems (Afterburner, Mach Cone, Airbrake, Flaps &amp; Reversers)</span></span>
-      <span class="fold-right"><span class="badge live">v0.6.2 &middot; Engine-level</span></span>
+      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">Fixed-Wing &amp; Fighter Systems</span></span>
+      <span class="fold-right"><span class="badge live">Afterburner &middot; Mach &middot; Aero &middot; G-Limiter</span></span>
     </summary>
     <div class="toggle-list">
       <div class="toggle-row">
@@ -741,7 +766,7 @@
       <div class="slider-row">
         <div class="toggle-copy">
           <strong>Mach Cone Threshold Speed</strong>
-          <span>Transonic band centre in m/s (default 80 m/s tuned for GTA VI jet speeds; raise up to 340 m/s for real Mach 1)</span>
+          <span>Transonic band centre in m/s (default 80 m/s tuned for GTA VI jets; raise up to 340 m/s for real Mach 1)</span>
         </div>
         <div class="slider-ctrl">
           <input id="sys_mach_speed" type="range" min="55" max="340" step="5" value="80" />
@@ -752,33 +777,14 @@
       <div class="toggle-row">
         <div class="toggle-copy">
           <strong>Airbrake Button: Hold Mode</strong>
-          <span>Off: Airbrake button toggles deployed/retracted. On: Airbrake deployed only while held (or bind an analog Airbrake Axis below)</span>
+          <span>Off: Airbrake button toggles deployed/retracted. On: Airbrake deployed only while held (rotary axes stay dormant at rest until turned &gt;6%)</span>
         </div>
         <label class="switch">
           <input id="sys_airbrake_hold" type="checkbox" />
           <span class="track"><span class="thumb"></span></span>
         </label>
       </div>
-      <div class="toggle-row">
-        <div class="toggle-copy">
-          <strong>Thrust Reversers Button: Hold Mode</strong>
-          <span>Off: Thrust Reverser button toggles reverse braking on/off for jets &amp; multi-engine airliners. On: reverse thrust only while held</span>
-        </div>
-        <label class="switch">
-          <input id="sys_rev_hold" type="checkbox" />
-          <span class="track"><span class="thumb"></span></span>
-        </label>
-      </div>
-    </div>
-  </details>
-
-  <!-- 2c. Advanced Combat, Helicopter, Cold Start & Haptics Systems (v0.6.1) -->
-  <details class="fold" open>
-    <summary>
-      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">G-Limiter, Over-G, Countermeasures, Helicopter, Cold Start &amp; Haptics</span></span>
-      <span class="fold-right"><span class="badge live">v0.6.2 &middot; Combat &amp; Heli</span></span>
-    </summary>
-    <div class="toggle-list">
+      <div class="divider"></div>
       <div class="toggle-row">
         <div class="toggle-copy">
           <strong>F-18 G-Limiter Override: Hold Mode (Stick Paddle)</strong>
@@ -789,7 +795,6 @@
           <span class="track"><span class="thumb"></span></span>
         </label>
       </div>
-      <div class="divider"></div>
       <div class="toggle-row">
         <div class="toggle-copy">
           <strong>Airframe Over-G Structural Breakup</strong>
@@ -820,7 +825,121 @@
           <span id="sys_overg_secs_val" class="slider-val">2.0 s</span>
         </div>
       </div>
+    </div>
+  </details>
+
+  <!-- 4. Multi-Engine & Airliner Systems -->
+  <details class="fold">
+    <summary>
+      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">Multi-Engine &amp; Airliner Systems</span></span>
+      <span class="fold-right"><span class="badge live">Split Throttle &middot; Cold Start &middot; Reversers</span></span>
+    </summary>
+    <div class="toggle-list">
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>X-56 Split Throttle: Combined (Locked)</strong>
+          <span>On: Left (Axis 0 / X) and Right (Axis 1 / Y) throttle levers act as one unified Throttle / Collective. Off: Left and Right levers drive left/right engines independently</span>
+        </div>
+        <label class="switch">
+          <input id="hotas_throttle_combined" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
       <div class="divider"></div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Manual Engine Start (Cold Start)</strong>
+          <span>Opt-in: keeps aircraft engines &amp; rotors OFF when you climb in — flip your bound Engine Master button (or F10 &gt; Flight Systems) to start</span>
+        </div>
+        <label class="switch">
+          <input id="sys_cold_start" type="checkbox" />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="divider"></div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Thrust Reversers Button: Hold Mode</strong>
+          <span>Off: Thrust Reverser button toggles reverse braking on/off (zero forward creep). On: reverse thrust only while held. Bind Plane Taxi Reverse Gear below for smooth runway pushback</span>
+        </div>
+        <label class="switch">
+          <input id="sys_rev_hold" type="checkbox" />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+    </div>
+  </details>
+
+  <!-- 5. Helicopter Flight Mode, Controls & Tutorial -->
+  <details class="fold">
+    <summary>
+      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">Helicopter Flight Mode, Controls &amp; Tutorial</span></span>
+      <span class="fold-right"><span id="heliModeBadge" class="badge live">Hover Mode (Easy)</span></span>
+    </summary>
+    <div class="toggle-list">
+      <div class="preset-row">
+        <div class="toggle-copy">
+          <strong>Helicopter Flight Mode Preset</strong>
+          <span>Hover (Easy): auto-hover at mid-throttle + auto rotor governor. Manual (Realistic): activates manual collective, manual rotor RPM &amp; cold start together</span>
+        </div>
+        <div class="preset-btns">
+          <button type="button" id="heliPresetHover" class="btn">Hover Mode (Easy)</button>
+          <button type="button" id="heliPresetManual" class="btn">Manual Flight (Realistic)</button>
+        </div>
+      </div>
+      <div class="divider"></div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Helicopter: Centre Hovers (Easy)</strong>
+          <span>On: throttle lever middle holds altitude, forward climbs, back descends. Off: full manual collective (back = down, forward = climb)</span>
+        </div>
+        <label class="switch">
+          <input id="hotas_heli_centre" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Helicopter: Manual Rotor RPM (Governor Off)</strong>
+          <span>Opt-in: disable the automatic rotor governor to spool rotors up/down via the optional Heli Rotor RPM axis or F10 menu</span>
+        </div>
+        <label class="switch">
+          <input id="sys_heli_gov_off" type="checkbox" />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="slider-row">
+        <div class="toggle-copy">
+          <strong>Helicopter Tail-Rotor Authority</strong>
+          <span>Scales anti-torque &amp; yaw authority (0%–200%; pair with Cut Tail Rotor button for autorotation/spinout practice)</span>
+        </div>
+        <div class="slider-ctrl">
+          <input id="sys_heli_tail_auth" type="range" min="0" max="200" step="10" value="100" />
+          <span id="sys_heli_tail_auth_val" class="slider-val">100%</span>
+        </div>
+      </div>
+      <details class="tut-box">
+        <summary>&#9662; Helicopter Manual Flight Tutorial (Quick Pilot Guide)</summary>
+        <ol class="tut-list">
+          <li><strong>Cold Start &amp; Rotor RPM:</strong> Flip <em>Engine Master</em> ON, keep Rotor RPM at 100% (or Governor Auto), and wait for the rotors to spool up before raising collective.</li>
+          <li><strong>Collective (Throttle Lever):</strong> Controls blade pitch (vertical lift). In Manual mode there is no center auto-hover — feed collective smoothly to lift off and ease back gently to descend.</li>
+          <li><strong>Cyclic (Stick X / Y):</strong> Tilts the rotor disc to move forward, back, or sideways. Use tiny fingertip nudges; big deflections cause pendulum over-correction.</li>
+          <li><strong>Anti-Torque Pedals (Twist / Rudder):</strong> Counters main-rotor torque. Raising collective increases torque, so add opposite pedal smoothly to keep the nose steady in hover.</li>
+          <li><strong>Translational Lift:</strong> Above ~15 kt forward speed, clean airflow gives extra lift automatically — lower collective slightly as you accelerate, and add collective smoothly as you slow to hover.</li>
+          <li><strong>Vortex Ring State:</strong> Never sink rapidly straight down at zero airspeed. If descent accelerates suddenly, pitch forward to fly out of your own downwash rather than pulling full collective.</li>
+          <li><strong>Autorotation / Tail-Rotor Loss:</strong> If the engine fails, lower collective to keep rotor RPM up, glide forward, and flare near touchdown. If the tail rotor fails, cut collective to stop the spin and gain forward airspeed.</li>
+        </ol>
+      </details>
+    </div>
+  </details>
+
+  <!-- 6. Countermeasures & DualSense Haptics -->
+  <details class="fold">
+    <summary>
+      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">Countermeasures &amp; DualSense Haptics</span></span>
+      <span class="fold-right"><span class="badge live">Flares &middot; Chaff &middot; RWR &middot; Haptics</span></span>
+    </summary>
+    <div class="toggle-list">
       <div class="toggle-row">
         <div class="toggle-copy">
           <strong>Countermeasures (IR Flares &amp; Chaff) on All Aircraft</strong>
@@ -850,38 +969,6 @@
           <input id="sys_cm_cooldown" type="range" min="500" max="5000" step="250" value="1500" />
           <span id="sys_cm_cooldown_val" class="slider-val">1.5 s</span>
         </div>
-      </div>
-      <div class="divider"></div>
-      <div class="toggle-row">
-        <div class="toggle-copy">
-          <strong>Helicopter: Manual Rotor RPM (Governor Off)</strong>
-          <span>Opt-in: disable the automatic rotor governor to spool rotors up/down via the optional Heli Rotor RPM axis or F10 menu</span>
-        </div>
-        <label class="switch">
-          <input id="sys_heli_gov_off" type="checkbox" />
-          <span class="track"><span class="thumb"></span></span>
-        </label>
-      </div>
-      <div class="slider-row">
-        <div class="toggle-copy">
-          <strong>Helicopter Tail-Rotor Authority</strong>
-          <span>Scales anti-torque &amp; yaw authority (0%–200%; pair with Cut Tail Rotor button for autorotation/spinout practice)</span>
-        </div>
-        <div class="slider-ctrl">
-          <input id="sys_heli_tail_auth" type="range" min="0" max="200" step="10" value="100" />
-          <span id="sys_heli_tail_auth_val" class="slider-val">100%</span>
-        </div>
-      </div>
-      <div class="divider"></div>
-      <div class="toggle-row">
-        <div class="toggle-copy">
-          <strong>Manual Engine Start (Cold Start)</strong>
-          <span>Opt-in: prevents helicopters &amp; planes from auto-spooling up when you climb in — flip your bound Engine Master button (or F10 &gt; Flight Systems) to start!</span>
-        </div>
-        <label class="switch">
-          <input id="sys_cold_start" type="checkbox" />
-          <span class="track"><span class="thumb"></span></span>
-        </label>
       </div>
       <div class="divider"></div>
       <div class="toggle-row">
@@ -944,8 +1031,8 @@
       </div>
       <div class="toggle-row">
         <div class="toggle-copy">
-          <strong>Instrument Panel HUD</strong>
-          <span>Real-time Scaleform cockpit panel: Airspeed (KT &amp; m/s), Mach, G-Load, Altitude, V/S, live per-engine RPM bars &amp; system badges</span>
+          <strong>Instrument Panel HUD (Aircraft Only)</strong>
+          <span>Real-time Scaleform cockpit panel shown only inside planes &amp; helicopters (never overlaps car HUDs): Airspeed, Mach, G-Load, Altitude, V/S, live per-engine RPM bars &amp; system badges</span>
         </div>
         <label class="switch">
           <input id="hud_enabled" type="checkbox" checked />
@@ -1923,6 +2010,7 @@
     $("hud_pos").value = String(state.hud_pos);
     $("hud_vehicle_only").checked = state.hud_vehicle_only;
     $("silence_stall").checked = state.silence_stall;
+    if (typeof updateHeliModeUI === "function") updateHeliModeUI();
   }
 
   function applyConfig(parsed) {
@@ -2082,6 +2170,36 @@
     state.sys_heli_tail_auth = parseIntClamped($("sys_heli_tail_auth").value, 100, 0, 200);
     $("sys_heli_tail_auth_val").textContent = `${state.sys_heli_tail_auth}%`;
   });
+
+  function updateHeliModeUI() {
+    const manual = !state.hotas_heli_centre && !!state.sys_heli_gov_off;
+    const badge = $("heliModeBadge");
+    if (badge) badge.textContent = manual ? "Manual Flight (Realistic)" : "Hover Mode (Easy)";
+    const bH = $("heliPresetHover");
+    const bM = $("heliPresetManual");
+    if (bH) bH.className = "btn" + (!manual ? " preset-active" : "");
+    if (bM) bM.className = "btn" + (manual ? " preset-active" : "");
+  }
+
+  $("heliPresetHover").addEventListener("click", () => {
+    state.hotas_heli_centre = true;
+    state.sys_heli_gov_off = false;
+    state.sys_heli_tail_auth = 100;
+    state.sys_cold_start = false;
+    syncTogglesToUI();
+    updateHeliModeUI();
+  });
+  $("heliPresetManual").addEventListener("click", () => {
+    state.hotas_heli_centre = false;
+    state.sys_heli_gov_off = true;
+    state.sys_heli_tail_auth = 100;
+    state.sys_cold_start = true;
+    syncTogglesToUI();
+    updateHeliModeUI();
+  });
+  $("hotas_heli_centre").addEventListener("change", updateHeliModeUI);
+  $("sys_heli_gov_off").addEventListener("change", updateHeliModeUI);
+  updateHeliModeUI();
 
   $("expandAllBtn").addEventListener("click", () => {
     document.querySelectorAll("details.fold").forEach((d) => { d.open = true; });

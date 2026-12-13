@@ -1,7 +1,7 @@
 [package]
 name = "viper-remove-flight-ceiling"
 description = "Aircraft Tools: live Scaleform Instrument Panel HUD, root flight ceiling removal, 3D animated flaps & airbrake, Flight Systems (afterburner, Mach cone, split throttle, engine shutoffs, reverse/taxi reverse, G-limiter, Over-G breakup, flares/chaff, heli rotor RPM & cold start, DualSense haptics), hangar, and HOTAS."
-version = "0.6.2"
+version = "0.6.3"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false

@@ -9,7 +9,7 @@ use viper::commands::Args;
 use viper::controls::{self, Control};
 use viper::{Flow, Game, Result, ScriptHandle, Vec3};
 
-use crate::{current_vehicle, hud_panel, systems, State};
+use crate::{current_vehicle, hud_panel, inject, systems, State};
 
 // Verified GTA VI native hashes.
 const HASH_GET_ENTITY_HEIGHT_ABOVE_GROUND: u64 = 0x5F709C16F2C4A451; // (Entity, BOOL) -> float
@@ -279,7 +279,15 @@ fn hud_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
     }
 
     let veh = current_vehicle(g);
-    if veh_only && veh.is_none() {
+    let in_aircraft = veh
+        .as_ref()
+        .and_then(|v| inject::vehicle_type(v.entity().address()))
+        .map(inject::is_aircraft_type)
+        .unwrap_or(false);
+    // NEVER show the Aircraft Instrument Panel in ground cars/bikes/boats (avoids overlapping
+    // Manual Transmission's tachometer). When `Aircraft Only` is ON (default), also hide on foot.
+    let in_ground_vehicle = veh.is_some() && !in_aircraft;
+    if in_ground_vehicle || (veh_only && !in_aircraft) {
         hide_hud(g, &mut state.borrow_mut());
         return Ok(Flow::Continue);
     }

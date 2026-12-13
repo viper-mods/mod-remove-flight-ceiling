@@ -133,11 +133,11 @@ fn publish(o: &Outputs, craft: Option<Craft>, split_enabled: bool) {
     } else {
         (o.yaw_left, o.yaw_right)
     };
-    // When Plane Taxi Reverse Gear is engaged, feed GTA VI's native plane reverse throttle-down
-    // (`INPUT_VEH_PLANE_THROTTLE_DOWN` / `INPUT_VEH_FLY_THROTTLE_DOWN`) and zero forward throttle.
+    // When Plane Taxi Reverse Gear is engaged, zero BOTH forward throttle (`178`/`180`) and
+    // brake/throttle-down (`179`/`181`) so ground wheel brakes release cleanly while
+    // `systems::physics_step` drives controlled reverse pushback along `-fwd`.
     let (eff_thr_up, eff_thr_down) = if is_plane && systems::taxi_rev_on() && !systems::engine_master_off() {
-        let rev_cmd = o.throttle_up.unwrap_or(0.0).max(0.65).clamp(0.4, 1.0);
-        (Some(0.0), Some(rev_cmd))
+        (Some(0.0), Some(0.0))
     } else {
         (o.throttle_up, o.throttle_down)
     };

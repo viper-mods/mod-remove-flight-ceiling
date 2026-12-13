@@ -452,9 +452,13 @@ mod imp {
             let resolve: unsafe extern "system" fn(usize, u8, u16, u8) -> usize =
                 core::mem::transmute(base + RESOLVE_ACTION);
             let action = resolve(actions, scheme, index, bscheme);
-            if action == 0 || ((action + ACTION_FLAGS) as *const u8).read() & 2 == 0 {
+            if action == 0 {
                 return 0;
             }
+            // Note: do not reject when `ACTION_FLAGS & 2 == 0` on cockpit entry frame 0; the
+            // embedded `ActionState` address is fixed for the resolved action and `value_hook`
+            // only intercepts when the game actively calls `ActionState_Value` on that state.
+            let _ = ACTION_FLAGS;
             action + ACTION_STATE
         }
     }
@@ -556,6 +560,13 @@ pub use imp::{install, installed, recenter_gameplay_cam, state_of, uninstall, ve
 #[cfg(feature = "test-hook")]
 pub use imp::{action_hash, binding_of, landing_gear_state, ACTION_COUNT};
 
+/// True for GTA VI aircraft vehicle types (`CVehicle + 0xFA`):
+/// `1` = fixed-wing plane, `5` / `6` = helicopter, `8` = blimp/VTOL rotorcraft.
+/// Ground vehicles (`0` = car, etc.) return `false`.
+pub fn is_aircraft_type(vtype: u8) -> bool {
+    matches!(vtype, 1 | 5 | 6 | 8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -566,5 +577,14 @@ mod tests {
         assert_eq!(mix(-0.8, Some(0.4)), (-0.8, false), "the pad pushed further wins");
         assert_eq!(mix(0.3, None), (0.3, false));
         assert_eq!(mix(0.0, Some(0.0)), (0.0, true));
+    }
+
+    #[test]
+    fn aircraft_type_excludes_cars() {
+        assert!(!is_aircraft_type(0)); // car
+        assert!(is_aircraft_type(1)); // plane (Lazer, jet2)
+        assert!(is_aircraft_type(5)); // heli (Buzzard)
+        assert!(is_aircraft_type(6)); // heli (Volatus)
+        assert!(is_aircraft_type(8)); // blimp
     }
 }

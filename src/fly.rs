@@ -439,6 +439,32 @@ pub const OVERG_SECS_STEPS: [u8; 6] = [5, 10, 20, 30, 40, 50];
 pub const TAIL_AUTH_STEPS: [u8; 6] = [50, 75, 100, 125, 150, 200];
 
 impl Config {
+    /// True when the helicopter configuration is in **Manual Flight (Realistic)** mode
+    /// (center-hover assist off and manual rotor RPM / governor control active).
+    pub fn heli_is_manual(&self) -> bool {
+        !self.heli_centre && self.sys_heli_gov_off
+    }
+
+    /// Applies the one-click Helicopter Flight Mode preset:
+    /// - `manual = true` (**Manual Flight (Realistic)**): disables center-hover assist, enables
+    ///   manual Rotor RPM / Governor control, sets authentic 100% tail-rotor authority, and
+    ///   enables Manual Cold Start so you spool up rotors via Engine Master.
+    /// - `manual = false` (**Hover Mode (Easy)**): restores center-hover assist, auto rotor
+    ///   governor, 100% tail-rotor authority, and automatic engine start.
+    pub fn set_heli_flight_mode(&mut self, manual: bool) {
+        if manual {
+            self.heli_centre = false;
+            self.sys_heli_gov_off = true;
+            self.sys_heli_tail_auth = 100;
+            self.sys_cold_start = true;
+        } else {
+            self.heli_centre = true;
+            self.sys_heli_gov_off = false;
+            self.sys_heli_tail_auth = 100;
+            self.sys_cold_start = false;
+        }
+    }
+
     /// Converts the Flight Systems portion into [`crate::systems::SysConfig`].
     pub fn sys_config(&self) -> crate::systems::SysConfig {
         crate::systems::SysConfig {
@@ -1641,5 +1667,22 @@ mod tests {
         assert!(o.action_down(ModAction::Flares));
         assert!(!o.action_down(ModAction::Chaff));
         assert!(o.action_down(ModAction::HeliTailCut));
+    }
+
+    #[test]
+    fn heli_flight_mode_preset_toggles_all_manual_settings() {
+        let mut c = Config::x56_default();
+        assert!(!c.heli_is_manual());
+        c.set_heli_flight_mode(true);
+        assert!(c.heli_is_manual());
+        assert!(!c.heli_centre);
+        assert!(c.sys_heli_gov_off);
+        assert!(c.sys_cold_start);
+        assert_eq!(c.sys_heli_tail_auth, 100);
+        c.set_heli_flight_mode(false);
+        assert!(!c.heli_is_manual());
+        assert!(c.heli_centre);
+        assert!(!c.sys_heli_gov_off);
+        assert!(!c.sys_cold_start);
     }
 }

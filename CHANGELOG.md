@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.6.3
+
+- **Fixed: Scaleform Instrument Panel HUD strictly restricted to Aircraft.**
+  - Checks live vehicle type (`Plane` / `Heli` / `Blimp`) before showing or updating the Scaleform HUD and immediately hides it on exiting an aircraft or entering a car (`type 0`), so it never overlaps Manual Transmission or other ground-vehicle overlays.
+- **Fixed: Lazer spinning out immediately on takeoff & `jet2` failing to reach takeoff speed.**
+  - Fixed two interacting bugs: (1) `PlaneAero_UpdateControlSurfaceDeflections` (`surf_deflect_hook`) previously applied the game's antisymmetric roll-sign bit to `pair[0]` (`aero_rad`) on aileron channels (`ch 3/4`), and (2) stationary X-56 center-detent rotary dials bound to `Airbrake` or `Flaps` (sitting at ~50% at rest) held 50% airbrake/wheel-brake drag on every frame from spawn.
+  - Analog `Airbrake` and `Flaps` axes now stay inactive until intentionally moved past a `6%` delta (resetting on aircraft switch), `solver_hook` only feeds airbrake into the brake channel above `25 m/s` so ground wheel brakes never lock during takeoff roll, `surf_deflect_hook` NEVER touches aileron aero radians (`pair[0]`), and `inject::state_of` now resolves action states immediately on frame 0 of cockpit entry.
+  - Added one-shot `takeoff telemetry` and `slow-roll telemetry` diagnostic log lines so any future runway/thrust report immediately shows active throttle, brake, flaps, and per-engine RPM.
+- **Fixed: `jet2` 3D visual flaps animation & independent per-engine turbine fan spin-down.**
+  - `surf_deflect_hook` now drives symmetric visual-only trailing-edge deflection (`pair[1]` `vis_rad`, never touching aero `pair[0]`) on wing trailing-edge bones (`aileron_l/r`) alongside native `ch 6/7` channels, so flaps and spoilers visibly animate on both `jet2` and `Lazer` with zero roll torque.
+  - Added Hook #14 (`PropUnit_UpdateSpin`, `RVA 0x0505_6C20`) paired with per-engine spin-down tracking in `Engine_Update`: overcomes GTA VI's idle clamp (`46.2 rad/s`) and its `Comp39_GetEngine` bug (which linked all fans on `jet2` to `engines[0]`), so shutting down Engine 1 or Engine 2 visibly spins down and stops ONLY that specific engine's 3D turbine fan & blur disc while the running engine keeps spinning, and flipping `Engine Master` ON immediately spools engines to idle.
+- **Fixed: Plane Taxi Reverse Gear (`TAXI REV`) authoritative ground pushback.**
+  - Stopped injecting `ID_PLANE_THROTTLE_DOWN` (which applied ground wheel brakes) during `TAXI REV`, cleared the solver brake channel (`flight_input + 0x04`), and added a smooth breakaway ground reverse ramp (`4.2–7.0 m/s` scaled by throttle lever & active engines) that cleanly overcomes static tyre friction while keeping landing gear grounded and HOTAS yaw nosewheel steering active.
+- **New: Grouped Settings Menus, Helicopter Hover (Easy) vs Manual (Realistic) Preset & Concise Helicopter Tutorial.**
+  - Reorganized `F10 > Flight Systems` into 5 clean sub-pages (**Fighter & Aero**, **Airliner & Eng**, **Heli Flight**, **Countermeasures**, **Instrument Panel & HUD**) and grouped the collapsible Launcher UI cards (`viper_remove_flight_ceiling.ui.html`) to match.
+  - Added a one-click **Helicopter Flight Mode** selector (**Hover (Easy)** vs **Manual (Realistic)**) in both `F10 > Flight Systems > Heli Flight` and the Launcher UI: switching to **Manual (Realistic)** enables the full manual helicopter suite together (hover assist off, manual rotor governor, 100% realistic tail-rotor authority, manual cold start), while **Hover (Easy)** restores beginner-friendly defaults.
+  - Added a concise **Helicopter Controls Tutorial** right inside `F10 > Flight Systems > Heli Flight > Heli Tutorial` and as a collapsible guide in the Launcher UI covering Collective, Cyclic, Anti-Torque Pedals, Rotor RPM/Governor, Hover vs Translational Lift, Vortex Ring State, and Autorotation.
+
 ## v0.6.2
 
 - **New: Live Always-On Scaleform Aircraft Instrument Panel HUD (`movie/aircraft_hud.gfx`).**
