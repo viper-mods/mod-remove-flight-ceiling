@@ -316,6 +316,38 @@
     font-weight: 700;
     box-shadow: 0 0 10px rgba(255, 62, 138, 0.45);
   }
+  .hat-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 6px 9px;
+    margin-bottom: 8px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .hat-row.active {
+    border-color: var(--cyan);
+    background: rgba(34, 211, 238, 0.1);
+  }
+  .hat-dirs { display: inline-flex; gap: 5px; align-items: center; }
+  .hat-dir {
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: var(--text-muted);
+  }
+  .hat-dir.on {
+    background: rgba(52, 211, 153, 0.25);
+    border-color: var(--green);
+    color: #fff;
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.4);
+  }
 
   /* Controls / selects / buttons */
   select, input[type="text"], input[type="number"] {
@@ -565,6 +597,17 @@
           <span class="track"><span class="thumb"></span></span>
         </label>
       </div>
+      <div class="divider"></div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>X-56 Split Throttle: Combined (Locked)</strong>
+          <span>On: Left (Axis 0 / X) and Right (Axis 1 / Y) throttle levers act as one unified Throttle / Collective. Off: Left and Right levers bind independently</span>
+        </div>
+        <label class="switch">
+          <input id="hotas_throttle_combined" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
     </div>
   </div>
 
@@ -670,12 +713,12 @@
   ];
 
   const HID_USAGES = [
-    { page: "1", usage: "30", label: "X (0x30)" },
-    { page: "1", usage: "31", label: "Y (0x31)" },
+    { page: "1", usage: "30", label: "X / Left Lever (0x30)" },
+    { page: "1", usage: "31", label: "Y / Right Lever (0x31)" },
     { page: "1", usage: "32", label: "Z (0x32)" },
-    { page: "1", usage: "33", label: "Rx (0x33)" },
-    { page: "1", usage: "34", label: "Ry (0x34)" },
-    { page: "1", usage: "35", label: "Rz / Twist (0x35)" },
+    { page: "1", usage: "33", label: "Rx / Thumb X (0x33)" },
+    { page: "1", usage: "34", label: "Ry / Thumb Y (0x34)" },
+    { page: "1", usage: "35", label: "Rz / Stick Twist (0x35)" },
     { page: "1", usage: "36", label: "Slider (0x36)" },
     { page: "1", usage: "37", label: "Dial (0x37)" },
     { page: "1", usage: "38", label: "Wheel (0x38)" },
@@ -774,9 +817,37 @@
     return u ? u.label.split(" ")[0] : `${page}:${usage}`;
   }
 
+  function isX56ThrottleLever(a) {
+    return !!(a && hex4(a.vid) === X56_VID && hex4(a.pid) === X56_THROTTLE_PID && a.page === "1" && (a.usage === "30" || a.usage === "31"));
+  }
+
+  function usageNameFor(vid, pid, page, usage, combined) {
+    const v = hex4(vid), p = hex4(pid);
+    if (v === X56_VID && p === X56_STICK_PID && page === "1") {
+      if (usage === "30") return "X (Roll)";
+      if (usage === "31") return "Y (Pitch)";
+      if (usage === "33") return "Thumb Stick X (Rx)";
+      if (usage === "34") return "Thumb Stick Y (Ry)";
+      if (usage === "35") return "Twist / Rudder (Rz)";
+      if (usage === "39") return "POV Hat";
+    }
+    if (v === X56_VID && p === X56_THROTTLE_PID && page === "1") {
+      if (combined && (usage === "30" || usage === "31")) return "Combined Levers (X+Y)";
+      if (usage === "30") return "Left Throttle (X)";
+      if (usage === "31") return "Right Throttle (Y)";
+      if (usage === "33") return "Thumb Stick X (Rx)";
+      if (usage === "34") return "Thumb Stick Y (Ry)";
+      if (usage === "35") return "Rotary 4 (Rz)";
+      if (usage === "36") return "Rotary 3 (Slider)";
+      if (usage === "37") return "SLD (Dial)";
+    }
+    return usageName(page, usage);
+  }
+
   function formatAxisSrc(a) {
     if (!a) return "Unbound";
-    return `${deviceShort(a.vid, a.pid)} ${usageName(a.page, a.usage)}`;
+    const combined = !!(state && state.hotas_throttle_combined);
+    return `${deviceShort(a.vid, a.pid)} ${usageNameFor(a.vid, a.pid, a.page, a.usage, combined)}`;
   }
 
   function formatBtnSrc(b) {
@@ -804,25 +875,45 @@
   }
 
   // Map a browser gamepad's axis index to the corresponding Windows HID (page, usage).
-  // X-56 Stick (0738:2221) has 5 HID axes: X(30), Y(31), Rx(33), Ry(34), Rz(35) (+ optional POV hat axis).
-  // X-56 Throttle (0738:a221) has 8 HID axes: X(30), Y(31), Z(32), Rx(33), Ry(34), Rz(35), Slider(36), Dial(37).
+  // Windows Chromium RawInput/DirectInput places Generic Desktop usages at index = (usage - 0x30):
+  //   0=X(0x30), 1=Y(0x31), 2=Z(0x32), 3=Rx(0x33), 4=Ry(0x34), 5=Rz(0x35),
+  //   6=Slider(0x36), 7=Dial(0x37), 8=Wheel(0x38), 9=Hat Switch(0x39).
+  // On the X-56 Stick (0738:2221):
+  //   axis 0 = Stick X (Roll), axis 1 = Stick Y (Pitch),
+  //   axis 3 = Side Thumb Stick X (Rx), axis 4 = Side Thumb Stick Y (Ry),
+  //   axis 5 = Twist / Rudder (Rz), axis 9 = 8-way POV Hat Switch.
+  //   (axes 2, 6, 7, 8 are unused placeholders in Chromium's 10-slot DirectInput layout.)
+  // On the X-56 Throttle (0738:a221):
+  //   axis 0 = Left Throttle (X), axis 1 = Right Throttle (Y), axes 2..7 = Z/Rx/Ry/Rz/Slider/Dial.
   function browserAxisToHid(vid, pid, axisIdx, totalAxes) {
     const v = hex4(vid), p = hex4(pid);
-    if (v === X56_VID && p === X56_STICK_PID) {
-      const stickMap = ["30", "31", "33", "34", "35"];
-      if (axisIdx < stickMap.length) return { page: "1", usage: stickMap[axisIdx] };
-      if (axisIdx === 5 && totalAxes >= 6) return { page: "1", usage: "39", isHat: true };
+    const isX56Stick = v === X56_VID && p === X56_STICK_PID;
+    const isX56Throttle = v === X56_VID && p === X56_THROTTLE_PID;
+
+    if (totalAxes >= 10) {
+      if (axisIdx === 9) return { page: "1", usage: "39", isHat: true, unused: false };
+      const std = ["30", "31", "32", "33", "34", "35", "36", "37", "38"];
+      const usage = std[axisIdx] || (0x30 + axisIdx).toString(16);
+      const unused = isX56Stick && (axisIdx === 2 || axisIdx === 6 || axisIdx === 7 || axisIdx === 8);
+      return { page: "1", usage, isHat: false, unused };
     }
-    if (v === X56_VID && p === X56_THROTTLE_PID) {
+    if (isX56Stick) {
+      const stickCompact = ["30", "31", "33", "34", "35"];
+      if (axisIdx < stickCompact.length) return { page: "1", usage: stickCompact[axisIdx], isHat: false, unused: false };
+      if (axisIdx === 5 && totalAxes === 6) return { page: "1", usage: "39", isHat: true, unused: false };
+    }
+    if (isX56Throttle) {
       const thrMap = ["30", "31", "32", "33", "34", "35", "36", "37"];
-      if (axisIdx < thrMap.length) return { page: "1", usage: thrMap[axisIdx] };
+      if (axisIdx < thrMap.length) return { page: "1", usage: thrMap[axisIdx], isHat: false, unused: false };
     }
-    const std = ["30", "31", "32", "33", "34", "35", "36", "37", "38"];
-    return { page: "1", usage: std[axisIdx] || (0x30 + axisIdx).toString(16) };
+    const std = ["30", "31", "32", "33", "34", "35", "36", "37", "38", "39"];
+    const usage = std[axisIdx] || (0x30 + axisIdx).toString(16);
+    return { page: "1", usage, isHat: usage === "39", unused: false };
   }
 
   function decodeHatAxisValue(val) {
-    // Chromium RawInput encodes 8-way POV hat on [-1..+1], centred > 1.05 (usually 1.2857 or 3.2857).
+    // Chromium RawInput encodes 8-way POV hat on [-1..+1] (N=-1, E=-0.429, S=+0.143, W=+0.714, NW=+1),
+    // and centred outside [-1.05..+1.05] (typically +1.2857 or +3.2857).
     if (!Number.isFinite(val) || val > 1.05 || val < -1.05) return [];
     const deg = Math.round(((val + 1) / 2) * 315);
     const out = [];
@@ -831,6 +922,12 @@
       if (diff <= 45 || diff >= 315) out.push(dir);
     }
     return out;
+  }
+
+  function hatDirectionText(dirs) {
+    if (!dirs || dirs.length === 0) return "Centred";
+    const names = ["Up", "Right", "Down", "Left"];
+    return dirs.map((d) => names[d]).join("-");
   }
 
   function makeDefaults() {
@@ -852,6 +949,7 @@
       otherSections: {},
       hotas_fly: false,
       hotas_heli_centre: true,
+      hotas_throttle_combined: true,
       flight_enabled: true,
       ceiling_removed: true,
       hud_enabled: true,
@@ -1214,16 +1312,35 @@
 
     const host = $("devList");
     host.innerHTML = "";
+    const combined = !!(state && state.hotas_throttle_combined);
     for (const d of detectedDevices) {
       const box = document.createElement("div");
       box.className = "dev-box";
       let axesHtml = "";
+      let hatHtml = "";
       for (let i = 0; i < d.axesCount; i++) {
         const m = browserAxisToHid(d.vid, d.pid, i, d.axesCount);
-        const hName = m.isHat ? "POV Hat" : usageName(m.page, m.usage);
+        if (m.unused) continue;
+        if (m.isHat) {
+          hatHtml +=
+            `<div class="hat-row" id="raw_hat_${d.index}_${i}">` +
+              `<span class="raw-axis-lbl">POV Hat (Axis ${i}) &middot; <span id="raw_hat_txt_${d.index}_${i}" class="raw-axis-num">Centred</span></span>` +
+              `<span class="hat-dirs">` +
+                `<span class="hat-dir" id="raw_hat_d_${d.index}_${i}_0">Up</span>` +
+                `<span class="hat-dir" id="raw_hat_d_${d.index}_${i}_1">Right</span>` +
+                `<span class="hat-dir" id="raw_hat_d_${d.index}_${i}_2">Down</span>` +
+                `<span class="hat-dir" id="raw_hat_d_${d.index}_${i}_3">Left</span>` +
+              `</span>` +
+            `</div>`;
+          continue;
+        }
+        const hName = usageNameFor(d.vid, d.pid, m.page, m.usage, false);
+        const lockTag = (d.vid === X56_VID && d.pid === X56_THROTTLE_PID && (i === 0 || i === 1))
+          ? (combined ? " [Combined]" : " [Split]")
+          : "";
         axesHtml +=
           `<div class="raw-axis" id="raw_ax_${d.index}_${i}">` +
-            `<div class="raw-axis-top"><span class="raw-axis-lbl">Axis ${i} &middot; ${hName}</span><span class="raw-axis-num" id="raw_ax_val_${d.index}_${i}">0%</span></div>` +
+            `<div class="raw-axis-top"><span class="raw-axis-lbl">Axis ${i} &middot; ${hName}${lockTag}</span><span class="raw-axis-num" id="raw_ax_val_${d.index}_${i}">0%</span></div>` +
             `<div class="meter"><div class="meter-centre"></div><div class="meter-fill" id="raw_ax_bar_${d.index}_${i}" style="left:50%;width:0%"></div></div>` +
           `</div>`;
       }
@@ -1236,7 +1353,8 @@
           `<span class="dev-name">${d.id}</span>` +
           `<span class="dev-meta">${d.vid}:${d.pid} &middot; ${d.axesCount} axes &middot; ${d.buttonsCount} btns</span>` +
         `</div>` +
-        (d.axesCount ? `<div class="raw-axes">${axesHtml}</div>` : "") +
+        (axesHtml ? `<div class="raw-axes">${axesHtml}</div>` : "") +
+        hatHtml +
         (d.buttonsCount ? `<div class="raw-btns">${btnsHtml}</div>` : "");
       host.appendChild(box);
     }
@@ -1282,13 +1400,23 @@
         const rawVal = gp.axes[i];
         const v = Number.isFinite(rawVal) ? rawVal : 0;
         const m = browserAxisToHid(vid, pid, i, gp.axes.length);
+        if (m.unused) continue;
         if (m.isHat) {
-          for (const dir of decodeHatAxisValue(v)) {
+          const dirs = decodeHatAxisValue(v);
+          for (const dir of dirs) {
             liveBtns.add(`${vid}:${pid}:${HAT_BASE + dir}`);
           }
-        } else {
-          liveAxes.set(`${vid}:${pid}:${m.page}:${m.usage}`, Math.max(-1, Math.min(1, v)));
+          const hatRow = $(`raw_hat_${gp.index}_${i}`);
+          if (hatRow) hatRow.classList.toggle("active", dirs.length > 0);
+          const hatTxt = $(`raw_hat_txt_${gp.index}_${i}`);
+          if (hatTxt) hatTxt.textContent = hatDirectionText(dirs);
+          for (let d = 0; d < 4; d++) {
+            const dEl = $(`raw_hat_d_${gp.index}_${i}_${d}`);
+            if (dEl) dEl.classList.toggle("on", dirs.includes(d));
+          }
+          continue;
         }
+        liveAxes.set(`${vid}:${pid}:${m.page}:${m.usage}`, Math.max(-1, Math.min(1, v)));
 
         if (prev && i < prev.length && Math.abs(v - prev[i]) > 0.04) {
           movingUntil.set(`${devKey}:${i}`, now + 550);
@@ -1297,8 +1425,8 @@
         const axBox = $(`raw_ax_${gp.index}_${i}`);
         if (axBox) axBox.classList.toggle("moving", isMoving);
         const axValEl = $(`raw_ax_val_${gp.index}_${i}`);
-        if (axValEl) axValEl.textContent = m.isHat ? (decodeHatAxisValue(v).length ? "Active" : "Centre") : `${Math.round(v * 100)}%`;
-        setBar($(`raw_ax_bar_${gp.index}_${i}`), m.isHat ? 0 : v, true);
+        if (axValEl) axValEl.textContent = `${Math.round(v * 100)}%`;
+        setBar($(`raw_ax_bar_${gp.index}_${i}`), v, true);
       }
       prevRawAxes.set(devKey, Array.from(gp.axes));
 
@@ -1321,13 +1449,17 @@
             let bestI = -1, bestDelta = 0.42;
             for (let i = 0; i < gp.axes.length; i++) {
               const m = browserAxisToHid(vid, pid, i, gp.axes.length);
-              if (m.isHat) continue;
+              if (m.isHat || m.unused) continue;
               const d = Math.abs((gp.axes[i] || 0) - (base[i] || 0));
               if (d > bestDelta) { bestDelta = d; bestI = i; }
             }
             if (bestI >= 0) {
               const m = browserAxisToHid(vid, pid, bestI, gp.axes.length);
-              state.axes[learnState.key].src = { vid, pid, page: m.page, usage: m.usage };
+              let usage = m.usage;
+              if (state.hotas_throttle_combined && vid === X56_VID && pid === X56_THROTTLE_PID && m.page === "1" && (usage === "30" || usage === "31")) {
+                usage = "30";
+              }
+              state.axes[learnState.key].src = { vid, pid, page: m.page, usage };
               learnState = null;
               renderAxesEditor();
               refreshIndicatorLabels();
@@ -1371,9 +1503,21 @@
       const card = $(`ax_card_${m.key}`);
       const valEl = $(`ind_ax_val_${m.key}`);
       const barEl = $(`ind_ax_bar_${m.key}`);
-      const keyStr = a.src ? encodeAxisSrc(a.src) : "";
-      if (a.src && liveAxes.has(keyStr)) {
-        const raw = liveAxes.get(keyStr);
+      let raw = null;
+      if (a.src) {
+        if (state.hotas_throttle_combined && isX56ThrottleLever(a.src)) {
+          const lKey = `${X56_VID}:${X56_THROTTLE_PID}:1:30`;
+          const rKey = `${X56_VID}:${X56_THROTTLE_PID}:1:31`;
+          const hasL = liveAxes.has(lKey), hasR = liveAxes.has(rKey);
+          if (hasL && hasR) raw = (liveAxes.get(lKey) + liveAxes.get(rKey)) * 0.5;
+          else if (hasL) raw = liveAxes.get(lKey);
+          else if (hasR) raw = liveAxes.get(rKey);
+        } else {
+          const keyStr = encodeAxisSrc(a.src);
+          if (liveAxes.has(keyStr)) raw = liveAxes.get(keyStr);
+        }
+      }
+      if (raw !== null) {
         const shaped = m.centred ? shapeCentred(raw, a) : shapeLever(raw, a);
         const active = Math.abs(shaped) > 0.03;
         if (box) box.classList.toggle("lit", active);
@@ -1406,6 +1550,7 @@
   function syncTogglesToUI() {
     $("hotas_fly").checked = state.hotas_fly;
     $("hotas_heli_centre").checked = state.hotas_heli_centre;
+    $("hotas_throttle_combined").checked = state.hotas_throttle_combined;
     $("flight_enabled").checked = state.flight_enabled;
     $("ceiling_removed").checked = state.ceiling_removed;
     $("hud_enabled").checked = state.hud_enabled;
@@ -1425,6 +1570,7 @@
     const mod = (parsed && parsed.mod) || {};
     next.hotas_fly = parseBool(mod.hotas_fly, false);
     next.hotas_heli_centre = parseBool(mod.hotas_heli_centre, true);
+    next.hotas_throttle_combined = parseBool(mod.hotas_throttle_combined, true);
     next.flight_enabled = parseBool(mod.flight_enabled, true);
     next.ceiling_removed = parseBool(mod.ceiling_removed, true);
     next.hud_enabled = parseBool(mod.hud_enabled, true);
@@ -1463,6 +1609,7 @@
       hotas_ui_rev: Date.now(),
       hotas_fly: $("hotas_fly").checked,
       hotas_heli_centre: $("hotas_heli_centre").checked,
+      hotas_throttle_combined: $("hotas_throttle_combined").checked,
       flight_enabled: $("flight_enabled").checked,
       ceiling_removed: $("ceiling_removed").checked,
       hud_enabled: $("hud_enabled").checked,
@@ -1489,6 +1636,13 @@
   renderAxesEditor();
   renderButtonsEditor();
   refreshIndicatorLabels();
+
+  $("hotas_throttle_combined").addEventListener("change", () => {
+    state.hotas_throttle_combined = $("hotas_throttle_combined").checked;
+    lastDeviceSig = "";
+    renderAxesEditor();
+    refreshIndicatorLabels();
+  });
 
   $("resetX56Btn").addEventListener("click", () => {
     const keepFly = $("hotas_fly").checked;

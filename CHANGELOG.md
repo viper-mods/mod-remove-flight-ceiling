@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.2
+
+- **Fixed: X-56 Rhino Stick axis & POV hat mapping in the VIper Launcher UI (`viper_remove_flight_ceiling.ui.html`).**
+  - **Stick Twist (`Axis 5` / `Rz 0x35`)** now maps to **Yaw / Rudder** instead of firing D-pad presses (Chromium on Windows uses the 10-slot DirectInput/RawInput layout where `Axis 5` is `Rz` and `Axis 9` is the `0x39` POV Hat).
+  - **Side Thumb Mini-Stick (`Axis 3` / `Rx 0x33`, `Axis 4` / `Ry 0x34`)** is now labeled **Thumb Stick X** / **Thumb Stick Y** and no longer collides with Rudder or D-pad.
+  - **POV Hat Switch (`Axis 9` / `0x39`)** is decoded as an 8-way POV hat with its own directional indicator (`Up / Right / Down / Left`), drives the D-pad indicators, and is ignored by analog axis Learn. Unused placeholder slots (`Axes 2, 6, 7, 8`) on the X-56 Stick are hidden.
+- **New: X-56 Split / Combined Throttle toggle (`hotas_throttle_combined`, default Combined).**
+  - Available in both the **VIper Launcher UI** (`X-56 Split Throttle: Combined (Locked)`) and the in-game menu (`HOTAS > X-56 Throttle: Combined`).
+  - **Combined (locked)**: Left (`Axis 0 / X`) and Right (`Axis 1 / Y`) throttle levers act together as a single unified Throttle / Collective (averaging when both report and normalizing Learn cleanly to `Throttle Combined`).
+  - **Split (independent)**: Left (`Throttle Left / X`) and Right (`Throttle Right / Y`) levers read and bind completely independently.
+
 ## v0.5.1
 
 - **New: VIper Launcher HOTAS Settings UI (`viper_remove_flight_ceiling.ui.html`).** Configure

@@ -33,8 +33,9 @@ const ROW_FLY_STATUS: usize = 1;
 const ROW_FLY_AXES: usize = 2;
 const ROW_FLY_BUTTONS: usize = 3;
 const ROW_FLY_HELI_CENTRE: usize = 4;
-const ROW_FLY_CHECK: usize = 5;
-const ROW_FLY_RESET: usize = 6;
+const ROW_FLY_THROTTLE_COMBINED: usize = 5;
+const ROW_FLY_CHECK: usize = 6;
+const ROW_FLY_RESET: usize = 7;
 
 // One axis.
 const ROW_AXIS_LEARN: usize = 0;
@@ -718,9 +719,12 @@ impl ToolsMenu {
                 Row::toggle("Heli: Centre Hovers", c.heli_centre).description(
                     "On: throttle lever middle holds altitude, forward climbs, back descends. Off: lever is climb power",
                 ),
+                Row::toggle("X-56 Throttle: Combined", c.throttle_combined).description(
+                    "On: locked split throttle levers (Left + Right) act as one throttle. Off: Left (X) and Right (Y) bind independently",
+                ),
                 Row::submenu("HOTAS Check").description("Live readout of every axis and button, and Log Devices"),
                 Row::action("Reset to X-56 Defaults").description(
-                    "Stick X/Y roll and pitch, twist yaw, left throttle lever, trigger = RT, hat = D-pad",
+                    "Stick X/Y roll and pitch, twist yaw, combined throttle levers, trigger = RT, hat = D-pad",
                 ),
             ],
         )
@@ -735,7 +739,7 @@ impl ToolsMenu {
                 let detail = if self.learning(LearnFor::Axis(f)).is_some() {
                     String::from("move it...")
                 } else {
-                    a.src.map(|s| s.label()).unwrap_or_else(|| String::from("none"))
+                    a.src.map(|s| s.label_for(c.throttle_combined)).unwrap_or_else(|| String::from("none"))
                 };
                 Row::submenu(f.name()).detail(detail).description(format!(
                     "{}, deadzone {}%, {}, sensitivity {}%",
@@ -755,7 +759,7 @@ impl ToolsMenu {
         let a = c.axes[f as usize];
         let now_in = {
             let devs = hid::snapshot();
-            a.src.and_then(|s| fly::axis_value(&devs, s))
+            a.src.and_then(|s| fly::axis_value_for(&c, &devs, s))
         };
         let out = match f {
             Func::Throttle if flyloop::craft() == Some(fly::Craft::Heli) && c.heli_centre => {
@@ -767,7 +771,7 @@ impl ToolsMenu {
         let pct = |v: Option<f32>| v.map(|v| format!("{:+.0}", v * 100.0)).unwrap_or_else(|| String::from("--"));
         let learn = match self.learning(LearnFor::Axis(f)) {
             Some(_) => String::from("move it now..."),
-            None => a.src.map(|s| s.label()).unwrap_or_else(|| String::from("none")),
+            None => a.src.map(|s| s.label_for(c.throttle_combined)).unwrap_or_else(|| String::from("none")),
         };
         Page::new(
             PAGE_AXIS,
@@ -825,6 +829,14 @@ impl ToolsMenu {
                 let _ = g.notify(if on { "Fly with HOTAS: ON" } else { "Fly with HOTAS: OFF" });
             }
             (ROW_FLY_HELI_CENTRE, Some(on)) => self.set_fly(g, |c| c.heli_centre = on),
+            (ROW_FLY_THROTTLE_COMBINED, Some(on)) => {
+                self.set_fly(g, |c| c.throttle_combined = on);
+                let _ = g.notify(if on {
+                    "X-56 Throttle: Combined (locked)"
+                } else {
+                    "X-56 Throttle: Split (Left & Right independent)"
+                });
+            }
             (ROW_FLY_AXES, None) => menu.push(self.build_axes()),
             (ROW_FLY_BUTTONS, None) => menu.push(self.build_buttons()),
             (ROW_FLY_CHECK, None) => {
@@ -917,9 +929,13 @@ impl ToolsMenu {
         };
         match what {
             LearnFor::Axis(f) => {
-                if let Some(src) = fly::moved_axis(&start, &devs) {
+                if let Some(mut src) = fly::moved_axis(&start, &devs) {
+                    let combined = self.flyer_cfg().throttle_combined;
+                    if combined && src.is_x56_throttle_lever() {
+                        src.usage = 0x30;
+                    }
                     self.set_fly(g, |c| c.axes[f as usize].src = Some(src));
-                    let _ = g.notify(&format!("{}: {}", f.name(), src.label()));
+                    let _ = g.notify(&format!("{}: {}", f.name(), src.label_for(combined)));
                     done(self);
                     return;
                 }

@@ -119,8 +119,36 @@ pub fn device_short(vid: u16, pid: u16) -> String {
 }
 
 impl AxisSrc {
+    pub fn is_x56_throttle_lever(&self) -> bool {
+        self.vid == X56_VID
+            && self.pid == X56_THROTTLE
+            && self.page == hid::PAGE_GENERIC
+            && matches!(self.usage, 0x30 | 0x31)
+    }
     pub fn label(&self) -> String {
         format!("{} {}", device_short(self.vid, self.pid), hid::axis_name(self.page, self.usage))
+    }
+    /// Friendly label for menus: names X-56 Stick thumb-stick / twist and Combined vs Split throttle levers.
+    pub fn label_for(&self, throttle_combined: bool) -> String {
+        if self.vid == X56_VID && self.pid == X56_STICK && self.page == hid::PAGE_GENERIC {
+            return match self.usage {
+                0x30 => String::from("Stick X"),
+                0x31 => String::from("Stick Y"),
+                0x33 => String::from("Stick Thumb X"),
+                0x34 => String::from("Stick Thumb Y"),
+                0x35 => String::from("Stick Twist"),
+                _ => self.label(),
+            };
+        }
+        if self.vid == X56_VID && self.pid == X56_THROTTLE && self.page == hid::PAGE_GENERIC {
+            return match self.usage {
+                0x30 | 0x31 if throttle_combined => String::from("Throttle Combined"),
+                0x30 => String::from("Throttle Left"),
+                0x31 => String::from("Throttle Right"),
+                _ => self.label(),
+            };
+        }
+        self.label()
     }
     fn encode(&self) -> String {
         format!("{:04x}:{:04x}:{:x}:{:x}", self.vid, self.pid, self.page, self.usage)
@@ -195,10 +223,14 @@ pub struct Config {
     /// Helicopter throttle: the lever's middle holds altitude (on) or the lever is 0..100% climb
     /// power like a plane's (off).
     pub heli_centre: bool,
+    /// X-56 split throttle levers (Left = X / 0x30, Right = Y / 0x31): when true (locked together),
+    /// both levers act as a single combined throttle axis; when false, they bind independently.
+    pub throttle_combined: bool,
 }
 
 pub const K_ENABLED: &str = "hotas.fly";
 pub const K_HELI_CENTRE: &str = "hotas.heli_centre";
+pub const K_THROTTLE_COMBINED: &str = "hotas.throttle_combined";
 pub const K_UI_REV: &str = "hotas.ui_rev";
 /// Test hook (off unless built with `--features test-hook` and set in store.txt): synthetic device
 /// values from `hotas_test.txt`.
@@ -229,6 +261,7 @@ impl Config {
             ],
             buttons,
             heli_centre: true,
+            throttle_combined: true,
         }
     }
 
@@ -241,6 +274,9 @@ impl Config {
         }
         if let Some(v) = b(K_HELI_CENTRE) {
             c.heli_centre = v;
+        }
+        if let Some(v) = b(K_THROTTLE_COMBINED) {
+            c.throttle_combined = v;
         }
         for f in FUNCS {
             let a = &mut c.axes[f as usize];
@@ -275,6 +311,7 @@ impl Config {
         let mut out = Vec::new();
         out.push((String::from(K_ENABLED), format!("{}", self.enabled)));
         out.push((String::from(K_HELI_CENTRE), format!("{}", self.heli_centre)));
+        out.push((String::from(K_THROTTLE_COMBINED), format!("{}", self.throttle_combined)));
         for f in FUNCS {
             let a = &self.axes[f as usize];
             let k = f.key();
@@ -300,6 +337,9 @@ impl Config {
         }
         if let Some(v) = b("hotas_heli_centre") {
             self.heli_centre = v;
+        }
+        if let Some(v) = b("hotas_throttle_combined") {
+            self.throttle_combined = v;
         }
         for f in FUNCS {
             let a = &mut self.axes[f as usize];
@@ -332,6 +372,7 @@ impl Config {
         let mut out = Vec::new();
         out.push(String::from("hotas_fly"));
         out.push(String::from("hotas_heli_centre"));
+        out.push(String::from("hotas_throttle_combined"));
         for f in FUNCS {
             let k = f.key();
             out.push(format!("hotas_axis_{k}"));
@@ -433,6 +474,23 @@ pub fn axis_value(devs: &[Device], s: AxisSrc) -> Option<f32> {
         .map(unit)
 }
 
+/// Reads an axis respecting X-56 combined vs split throttle mode: when `cfg.throttle_combined` is
+/// true and `s` is either X-56 throttle lever (`0738:a221` X or Y), both levers combine smoothly
+/// (average when both have reported, or whichever lever reported).
+pub fn axis_value_for(cfg: &Config, devs: &[Device], s: AxisSrc) -> Option<f32> {
+    if cfg.throttle_combined && s.is_x56_throttle_lever() {
+        let left = axis_value(devs, AxisSrc { usage: 0x30, ..s });
+        let right = axis_value(devs, AxisSrc { usage: 0x31, ..s });
+        return match (left, right) {
+            (Some(l), Some(r)) => Some((l + r) * 0.5),
+            (Some(l), None) => Some(l),
+            (None, Some(r)) => Some(r),
+            (None, None) => None,
+        };
+    }
+    axis_value(devs, s)
+}
+
 /// Whether a button or hat direction is down.
 pub fn button_down(devs: &[Device], s: BtnSrc) -> bool {
     devs.iter()
@@ -476,7 +534,7 @@ pub fn compute(cfg: &Config, devs: &[Device], craft: Craft) -> Outputs {
     let mut o = Outputs::default();
     let val = |f: Func| -> Option<(f32, &AxisCfg)> {
         let a = &cfg.axes[f as usize];
-        a.src.and_then(|s| axis_value(devs, s)).map(|v| (v, a))
+        a.src.and_then(|s| axis_value_for(cfg, devs, s)).map(|v| (v, a))
     };
     o.roll = val(Func::Roll).map(|(v, a)| shape_centred(v, a));
     o.pitch = val(Func::Pitch).map(|(v, a)| shape_centred(v, a));
@@ -787,14 +845,16 @@ mod tests {
         assert_eq!((plane.throttle_up, plane.throttle_down), (Some(0.0), Some(0.0)));
         let heli = compute(&cfg, &devs, Craft::Heli);
         assert_eq!((heli.throttle_up, heli.throttle_down), (Some(0.0), Some(1.0)), "collective fully down");
-        // Forward (raw 0) is full power / full climb.
+        // Forward (raw 0 on both locked levers) is full power / full climb.
         set_axis(&mut devs[1], "X", 0);
+        set_axis(&mut devs[1], "Y", 0);
         let plane = compute(&cfg, &devs, Craft::Plane);
         assert!(close(plane.throttle_up.unwrap(), 1.0));
         let heli = compute(&cfg, &devs, Craft::Heli);
         assert!(close(heli.throttle_up.unwrap(), 1.0) && heli.throttle_down == Some(0.0));
         // The middle hovers.
         set_axis(&mut devs[1], "X", 512);
+        set_axis(&mut devs[1], "Y", 512);
         let heli = compute(&cfg, &devs, Craft::Heli);
         assert_eq!((heli.throttle_up, heli.throttle_down), (Some(0.0), Some(0.0)));
     }
@@ -996,5 +1056,65 @@ mod tests {
         for (k, _) in &toml {
             assert!(keys.iter().any(|x| x == k), "missing launcher key {k}");
         }
+    }
+
+    #[test]
+    fn x56_stick_twist_thumb_and_split_vs_combined_throttle() {
+        let mut devs = x56_devices();
+        // Move X-56 stick thumb mini-stick (Rx=0x33, Ry=0x34) to extremes; must NOT affect yaw/roll/pitch or D-pad.
+        set_axis(&mut devs[0], "X", 32767);
+        set_axis(&mut devs[0], "Y", 32767);
+        set_axis(&mut devs[0], "Rz", 2047);
+        set_axis(&mut devs[0], "Rx", 255);
+        set_axis(&mut devs[0], "Ry", 0);
+        let cfg = Config::x56_default();
+        let o0 = compute(&cfg, &devs, Craft::Plane);
+        assert_eq!(o0.roll, Some(0.0));
+        assert_eq!(o0.pitch, Some(0.0));
+        assert_eq!((o0.yaw_left, o0.yaw_right), (Some(0.0), Some(0.0)));
+        assert_eq!(o0.pad, 0, "thumb stick must not trigger pad/D-pad");
+
+        // Twisting the stick (Rz=0x35) maps to Yaw/Rudder and NEVER to D-pad.
+        set_axis(&mut devs[0], "Rz", 4095);
+        let o1 = compute(&cfg, &devs, Craft::Plane);
+        assert!(close(o1.yaw_right.unwrap(), 1.0) && o1.yaw_left == Some(0.0));
+        assert_eq!(o1.pad, 0, "stick twist must never press D-pad");
+        assert_eq!(cfg.axes[Func::Yaw as usize].src.unwrap().label_for(true), "Stick Twist");
+        assert_eq!(
+            AxisSrc { vid: X56_VID, pid: X56_STICK, page: 1, usage: 0x33 }.label_for(true),
+            "Stick Thumb X"
+        );
+        assert_eq!(
+            AxisSrc { vid: X56_VID, pid: X56_STICK, page: 1, usage: 0x34 }.label_for(true),
+            "Stick Thumb Y"
+        );
+
+        // Combined throttle (default): moving ONLY right lever (Y=0x31) still drives throttle;
+        // when both levers report, they average cleanly.
+        let mut devs_thr = x56_devices();
+        set_axis(&mut devs_thr[1], "Y", 0); // right lever full forward (inverted -> 1.0)
+        assert_eq!(cfg.axes[Func::Throttle as usize].src.unwrap().label_for(true), "Throttle Combined");
+        let o_comb_r = compute(&cfg, &devs_thr, Craft::Plane);
+        assert!(close(o_comb_r.throttle_up.unwrap(), 1.0), "combined mode follows right lever if left unseen");
+        set_axis(&mut devs_thr[1], "X", 1023); // left full back, right full forward -> average ~0.5
+        let o_comb_avg = compute(&cfg, &devs_thr, Craft::Plane);
+        assert!(o_comb_avg.throttle_up.unwrap() > 0.45 && o_comb_avg.throttle_up.unwrap() < 0.55);
+
+        // Split throttle (throttle_combined = false): left (X=0x30) and right (Y=0x31) are independent.
+        let mut split = Config::x56_default();
+        split.throttle_combined = false;
+        assert_eq!(split.axes[Func::Throttle as usize].src.unwrap().label_for(false), "Throttle Left");
+        assert_eq!(
+            AxisSrc { vid: X56_VID, pid: X56_THROTTLE, page: 1, usage: 0x31 }.label_for(false),
+            "Throttle Right"
+        );
+        let o_split = compute(&split, &devs_thr, Craft::Plane);
+        assert_eq!(o_split.throttle_up, Some(0.0), "split mode reads ONLY left lever (1023 = idle), ignoring right lever");
+        // Round-trip throttle_combined via store and launcher overrides.
+        let entries = split.entries();
+        assert_eq!(Config::load(|k| entries.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone())).throttle_combined, false);
+        let mut from_toml = Config::x56_default();
+        from_toml.apply_launcher_overrides(|k| (k == "hotas_throttle_combined").then(|| String::from("false")));
+        assert!(!from_toml.throttle_combined);
     }
 }
