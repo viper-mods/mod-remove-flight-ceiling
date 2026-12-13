@@ -10,7 +10,7 @@ use viper::commands::Args;
 use viper::controls::{self, Control};
 use viper::{Flow, Game, Result, ScriptHandle, Vec3, Vehicle};
 
-use crate::{current_vehicle, State};
+use crate::{current_vehicle, systems, State};
 
 // Verified GTA VI native hashes.
 const HASH_GET_ENTITY_HEIGHT_ABOVE_GROUND: u64 = 0x5F709C16F2C4A451; // (Entity, BOOL) -> float
@@ -155,7 +155,7 @@ fn clamp_velocity(v: Vec3) -> Vec3 {
 // ---------------------------------------------------------------------------
 
 fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
-    let (enabled, silence_stall, boost) = {
+    let (ceiling_active, silence_stall, boost) = {
         let st = state.borrow();
         (
             st.flight_enabled && st.ceiling_removed,
@@ -163,13 +163,18 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
             st.climb_boost,
         )
     };
-    if !enabled {
-        return Ok(Flow::Stop);
-    }
 
     let Some(veh) = current_vehicle(g) else {
         return Ok(Flow::Continue);
     };
+
+    // Always run 16 ms Flight Systems physics step (Wet AB boost, Airbrake drag, Flaps lift/drag,
+    // Thrust Reversers, Mach cone speed tracking) whenever piloting a plane.
+    systems::physics_step(g, &veh);
+
+    if !ceiling_active {
+        return Ok(Flow::Continue);
+    }
     let Ok(pos) = veh.position() else {
         return Ok(Flow::Continue);
     };
@@ -276,9 +281,10 @@ fn format_altitude_hud(
     let vs_i = vel.z as i32;
     let spd_i = spd as i32;
     let status = if ceiling_removed { "OFF" } else { "VANILLA" };
+    let tags = systems::hud_tags();
 
     Some(format!(
-        "ALT: {msl_i}m MSL ({agl_i}m AGL) | V/S: {vs_i:+} m/s | {spd_i} km/h | CEILING: {status}"
+        "ALT: {msl_i}m MSL ({agl_i}m AGL) | V/S: {vs_i:+} m/s | {spd_i} km/h | CEILING: {status}{tags}"
     ))
 }
 
@@ -326,9 +332,10 @@ fn hud_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
     Ok(Flow::Continue)
 }
 
-/// Starts or stops the physics and HUD loops to match the settings.
+/// Starts or stops the physics and HUD loops to match the settings, and syncs the root
+/// `g_PlayerFlightCeilingZ` (`RVA 0x0616_2460`) patch.
 pub fn sync_tasks(g: &Game<'_>, state: &Rc<RefCell<State>>) {
-    let (want_phys, want_hud, old_phys, old_hud) = {
+    let (want_ceiling, want_hud, old_phys, old_hud) = {
         let mut st = state.borrow_mut();
         let active = st.flight_enabled;
         (
@@ -345,13 +352,16 @@ pub fn sync_tasks(g: &Game<'_>, state: &Rc<RefCell<State>>) {
         g.cancel(id);
     }
 
-    if want_phys {
-        let s = Rc::clone(state);
-        let id = g.every(PHYSICS_TICK_MS, move |g| physics_tick(g, &s));
-        state.borrow_mut().physics_task = Some(id);
-    } else {
+    // Apply or restore the root flight ceiling constant (`700.0f` <-> `100_000.0f`).
+    let _ = systems::set_root_ceiling(want_ceiling);
+    if !want_ceiling {
         restore_stall_warning(g);
     }
+
+    // Always keep the 16 ms physics loop alive for Flight Systems (and ceiling boost when active).
+    let s = Rc::clone(state);
+    let id = g.every(PHYSICS_TICK_MS, move |g| physics_tick(g, &s));
+    state.borrow_mut().physics_task = Some(id);
 
     if want_hud {
         let s = Rc::clone(state);

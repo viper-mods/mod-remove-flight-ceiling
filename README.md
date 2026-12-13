@@ -2,17 +2,23 @@
 
 Everything for flying in one menu (F10, rebindable):
 
-- **Flight Ceiling & Altitude HUD**: lifts the ~850 m aircraft ceiling, keeps the engine from
-  stalling or taking damage up high, optionally mutes stall alarms, boosts climb, and shows a live
-  MSL / AGL / vertical-speed readout.
+- **Flight Ceiling & Altitude HUD**: patches GTA VI's root player flight ceiling (`700 m` ->
+  `100,000 m`), keeps engines from stalling or taking damage up high, optionally mutes stall
+  alarms, boosts climb, and shows a live MSL / AGL / vertical-speed readout with active flight
+  system tags (`AB`, `MACH`, `BRK`, `FLP`, `REV`, `ENG`).
+- **Flight Systems**: 2-stage fighter afterburner switch (Dry MIL vs Wet AB), transonic Mach shock
+  vapor cone & sonic boom, dedicated animated airbrake, staged/analog flaps (`0 / 33 / 66 / 100%`),
+  multi-engine split throttle differential thrust, individual Engine 1–4 shutoffs, and airliner
+  thrust reversers — all configurable in-game (`F10 > Flight Systems`) or in the Launcher UI and
+  mappable to HOTAS axes & buttons.
 - **My Hangar**: register aircraft as yours and save parking spots (airstrips, the airport,
   helipads). Each owned aircraft waits on its spot across restarts.
 - **HOTAS**: fly planes and helicopters with a joystick and throttle (Saitek/Logitech X-56 Rhino
   defaults out of the box plus any HID flight stick/throttle): bind roll, pitch, yaw,
-  throttle/collective and controller buttons (landing gear, weapons, flares/countermeasures, camera)
-  per device in-game or in the **VIper Launcher settings UI** (with live axis/button detector and
-  named flight control indicators), with invert, deadzone, response curve and sensitivity, plus
-  **HOTAS Check** (live readout and Log Devices). Opt-in (off by default).
+  left/right split throttle, camera orbit, airbrake/flaps axes, controller buttons, and Flight
+  Systems switches per device in-game or in the **VIper Launcher settings UI** (with live
+  axis/button detector and named flight control indicators), with invert, deadzone, response curve
+  and sensitivity, plus **HOTAS Check** (live readout and Log Devices). Opt-in (off by default).
 
 Each section has its own on/off switch. The store id is still `remove-flight-ceiling`, so earlier
 installs upgrade in place.

@@ -29,6 +29,7 @@ mod hotas;
 mod inject;
 mod menu;
 mod presses;
+mod systems;
 
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -337,6 +338,7 @@ fn register(m: &mut Mod) {
         }
         flight::restore_stall_warning(g);
         flyloop::shutdown();
+        systems::shutdown();
         Ok(())
     });
 

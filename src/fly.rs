@@ -23,7 +23,7 @@ use crate::hid::{self, Device};
 
 // --- What can be bound --------------------------------------------------------------------------
 
-/// The flight & camera axes.
+/// The flight, camera & aircraft-systems axes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Func {
     Roll = 0,
@@ -32,9 +32,22 @@ pub enum Func {
     Throttle = 3,
     CamX = 4,
     CamY = 5,
+    ThrottleRight = 6,
+    Airbrake = 7,
+    Flaps = 8,
 }
 
-pub const FUNCS: [Func; 6] = [Func::Roll, Func::Pitch, Func::Yaw, Func::Throttle, Func::CamX, Func::CamY];
+pub const FUNCS: [Func; 9] = [
+    Func::Roll,
+    Func::Pitch,
+    Func::Yaw,
+    Func::Throttle,
+    Func::ThrottleRight,
+    Func::CamX,
+    Func::CamY,
+    Func::Airbrake,
+    Func::Flaps,
+];
 
 impl Func {
     pub fn name(self) -> &'static str {
@@ -42,9 +55,12 @@ impl Func {
             Func::Roll => "Roll",
             Func::Pitch => "Pitch",
             Func::Yaw => "Yaw (Rudder)",
-            Func::Throttle => "Throttle",
+            Func::Throttle => "Throttle (Left)",
             Func::CamX => "Camera Orbit X",
             Func::CamY => "Camera Orbit Y",
+            Func::ThrottleRight => "Throttle Right",
+            Func::Airbrake => "Airbrake Axis",
+            Func::Flaps => "Flaps Axis",
         }
     }
     pub fn key(self) -> &'static str {
@@ -55,7 +71,90 @@ impl Func {
             Func::Throttle => "throttle",
             Func::CamX => "cam_x",
             Func::CamY => "cam_y",
+            Func::ThrottleRight => "throttle_right",
+            Func::Airbrake => "airbrake",
+            Func::Flaps => "flaps",
         }
+    }
+    /// Whether this axis is a 0..1 lever (not centred around 0).
+    pub fn is_lever(self) -> bool {
+        matches!(self, Func::Throttle | Func::ThrottleRight | Func::Airbrake | Func::Flaps)
+    }
+}
+
+/// Bindable Aircraft Tools / Flight Systems HOTAS button actions (non-gamepad direct actions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModAction {
+    CamFollow = 0,
+    Afterburner = 1,
+    Airbrake = 2,
+    FlapsDown = 3,
+    FlapsUp = 4,
+    RevThrust = 5,
+    Eng1 = 6,
+    Eng2 = 7,
+    Eng3 = 8,
+    Eng4 = 9,
+}
+
+pub const MOD_ACTIONS: [ModAction; 10] = [
+    ModAction::CamFollow,
+    ModAction::Afterburner,
+    ModAction::Airbrake,
+    ModAction::FlapsDown,
+    ModAction::FlapsUp,
+    ModAction::RevThrust,
+    ModAction::Eng1,
+    ModAction::Eng2,
+    ModAction::Eng3,
+    ModAction::Eng4,
+];
+
+impl ModAction {
+    pub fn name(self) -> &'static str {
+        match self {
+            ModAction::CamFollow => "Toggle Follow Camera",
+            ModAction::Afterburner => "Afterburner Switch",
+            ModAction::Airbrake => "Airbrake",
+            ModAction::FlapsDown => "Flaps Down (+1 stage)",
+            ModAction::FlapsUp => "Flaps Up (-1 stage)",
+            ModAction::RevThrust => "Thrust Reversers",
+            ModAction::Eng1 => "Engine 1 Shutoff",
+            ModAction::Eng2 => "Engine 2 Shutoff",
+            ModAction::Eng3 => "Engine 3 Shutoff",
+            ModAction::Eng4 => "Engine 4 Shutoff",
+        }
+    }
+    pub fn key(self) -> &'static str {
+        match self {
+            ModAction::CamFollow => "cam_follow",
+            ModAction::Afterburner => "afterburner",
+            ModAction::Airbrake => "airbrake",
+            ModAction::FlapsDown => "flaps_down",
+            ModAction::FlapsUp => "flaps_up",
+            ModAction::RevThrust => "rev_thrust",
+            ModAction::Eng1 => "eng1",
+            ModAction::Eng2 => "eng2",
+            ModAction::Eng3 => "eng3",
+            ModAction::Eng4 => "eng4",
+        }
+    }
+    pub fn hint(self) -> &'static str {
+        match self {
+            ModAction::CamFollow => "Switches Follow Camera (Auto-Recenter) ON/OFF mid-flight",
+            ModAction::Afterburner => "2-stage jet afterburner switch (Dry MIL vs Wet AB; toggle or hold)",
+            ModAction::Airbrake => "Deploys/retracts animated airbrakes (toggle or hold)",
+            ModAction::FlapsDown => "Extends flaps one stage (0% -> 33% -> 66% -> 100%)",
+            ModAction::FlapsUp => "Retracts flaps one stage (100% -> 66% -> 33% -> 0%)",
+            ModAction::RevThrust => "Engages airliner/jet thrust reversers (toggle or hold)",
+            ModAction::Eng1 => "Shuts down or restarts Engine 1 individually",
+            ModAction::Eng2 => "Shuts down or restarts Engine 2 individually",
+            ModAction::Eng3 => "Shuts down or restarts Engine 3 individually",
+            ModAction::Eng4 => "Shuts down or restarts Engine 4 individually",
+        }
+    }
+    pub fn bit(self) -> u16 {
+        1u16 << (self as usize)
     }
 }
 
@@ -224,39 +323,82 @@ pub struct AxisCfg {
 pub struct Config {
     /// "Fly with HOTAS": the whole feature.
     pub enabled: bool,
-    pub axes: [AxisCfg; 6],
+    pub axes: [AxisCfg; 9],
     /// The HOTAS button on each [`PAD_TARGETS`] entry.
     pub buttons: [Option<BtnSrc>; 16],
+    /// The HOTAS button on each [`MOD_ACTIONS`] entry (Follow Camera, Afterburner, Airbrake, Flaps,
+    /// Thrust Reversers, Engine 1-4 Shutoffs).
+    pub mod_buttons: [Option<BtnSrc>; 10],
     /// Helicopter throttle: the lever's middle holds altitude (on) or the lever is 0..100% climb
     /// power like a plane's (off).
     pub heli_centre: bool,
     /// X-56 split throttle levers (Left = X / 0x30, Right = Y / 0x31): when true (locked together),
-    /// both levers act as a single combined throttle axis; when false, they bind independently.
+    /// both levers act as a single combined throttle axis; when false, Left + Right bind independently
+    /// and drive multi-engine differential thrust!
     pub throttle_combined: bool,
     /// Follow Camera (Auto-Recenter): when true, releasing the camera orbit thumb stick smoothly
     /// recenters the camera behind the aircraft; when false, the camera holds where you looked.
     pub cam_follow: bool,
-    /// Optional HOTAS button bound to toggle Follow Camera (Auto-Recenter) mid-flight.
-    pub btn_cam_follow: Option<BtnSrc>,
+    // --- Flight Systems (v0.6.0) ---
+    /// 2-Stage Fighter Afterburner Switch: off = vanilla jet thrust/plume; on = Dry MIL (~80%, no flame)
+    /// until the Afterburner switch is engaged (>50% throttle -> Wet AB boost + forced flame).
+    pub sys_ab_switch: bool,
+    /// Afterburner button mode: false = toggle, true = hold.
+    pub sys_ab_hold: bool,
+    /// Wet Afterburner thrust boost percentage (115..=165, default 145).
+    pub sys_ab_boost: u8,
+    /// Mach shock vapor cone & sonic boom on jets when crossing `sys_mach_speed`.
+    pub sys_mach_cone: bool,
+    /// Transonic Mach cone threshold in m/s (65..=340, default 95 m/s for GTA VI jet scale).
+    pub sys_mach_speed: u16,
+    /// Airbrake button mode: false = toggle, true = hold.
+    pub sys_airbrake_hold: bool,
+    /// Thrust Reverser button mode: false = toggle, true = hold.
+    pub sys_rev_hold: bool,
 }
 
 pub const K_ENABLED: &str = "hotas.fly";
 pub const K_HELI_CENTRE: &str = "hotas.heli_centre";
 pub const K_THROTTLE_COMBINED: &str = "hotas.throttle_combined";
 pub const K_CAM_FOLLOW: &str = "hotas.cam_follow";
-pub const K_BTN_CAM_FOLLOW: &str = "hotas.btn.cam_follow";
+pub const K_SYS_AB_SWITCH: &str = "sys.ab_switch";
+pub const K_SYS_AB_HOLD: &str = "sys.ab_hold";
+pub const K_SYS_AB_BOOST: &str = "sys.ab_boost";
+pub const K_SYS_MACH_CONE: &str = "sys.mach_cone";
+pub const K_SYS_MACH_SPEED: &str = "sys.mach_speed";
+pub const K_SYS_AIRBRAKE_HOLD: &str = "sys.airbrake_hold";
+pub const K_SYS_REV_HOLD: &str = "sys.rev_hold";
 pub const K_UI_REV: &str = "hotas.ui_rev";
 /// Test hook (off unless built with `--features test-hook` and set in store.txt): synthetic device
 /// values from `hotas_test.txt`.
 #[cfg(feature = "test-hook")]
 pub const K_TEST: &str = "hotas.test";
 
+/// Afterburner Wet boost steps the in-game menu cycles through (percent).
+pub const AB_BOOST_STEPS: [u8; 5] = [120, 135, 145, 155, 165];
+/// Mach cone speed steps the in-game menu cycles through (m/s).
+pub const MACH_SPEED_STEPS: [u16; 7] = [80, 95, 110, 130, 160, 220, 300];
+
 impl Config {
+    /// Converts the Flight Systems portion into [`crate::systems::SysConfig`].
+    pub fn sys_config(&self) -> crate::systems::SysConfig {
+        crate::systems::SysConfig {
+            afterburner_switch: self.sys_ab_switch,
+            afterburner_hold: self.sys_ab_hold,
+            afterburner_boost_pct: self.sys_ab_boost,
+            mach_cone: self.sys_mach_cone,
+            mach_speed_ms: self.sys_mach_speed,
+            airbrake_hold: self.sys_airbrake_hold,
+            rev_thrust_hold: self.sys_rev_hold,
+        }
+    }
+
     /// The X-56 out of the box (switched off): stick X/Y roll and pitch, twist yaw, the left throttle lever
-    /// (HID X) throttle, stick side thumb mini-stick (Rx/Ry) camera orbit, the stick's trigger on RB (fire
-    /// weapons in GTA VI aircraft) and hat on the D-pad.
+    /// (HID X) primary/left throttle, right lever (HID Y) split right throttle, stick side thumb mini-stick
+    /// (Rx/Ry) camera orbit, the stick's trigger on RB (fire weapons in GTA VI aircraft) and hat on the D-pad.
     pub fn x56_default() -> Self {
         let stick = |page, usage| Some(AxisSrc { vid: X56_VID, pid: X56_STICK, page, usage });
+        let thr = |usage| Some(AxisSrc { vid: X56_VID, pid: X56_THROTTLE, page: hid::PAGE_GENERIC, usage });
         let axis = |src: Option<AxisSrc>, invert, deadzone, curve| AxisCfg { src, invert, deadzone, curve, sens: 100 };
         let mut buttons = [None; 16];
         for (i, t) in PAD_TARGETS.iter().enumerate() {
@@ -272,16 +414,28 @@ impl Config {
                 axis(stick(hid::PAGE_GENERIC, 0x35), false, 8, 1),
                 // The X-56 throttle reads its lowest value pushed fully forward (DirectInput
                 // convention), so it is inverted: forward = full power.
-                axis(Some(AxisSrc { vid: X56_VID, pid: X56_THROTTLE, page: hid::PAGE_GENERIC, usage: 0x30 }), true, 4, 0),
+                axis(thr(0x30), true, 4, 0),
                 // Side thumb mini-stick on the X-56 Stick: Camera Orbit X (Rx) and Y (Ry).
                 axis(stick(hid::PAGE_GENERIC, 0x33), false, 8, 1),
                 axis(stick(hid::PAGE_GENERIC, 0x34), false, 8, 1),
+                // Right throttle lever (HID Y / 0x31) for Split Throttle multi-engine planes.
+                axis(thr(0x31), true, 4, 0),
+                // Optional analog Airbrake & Flaps axes (unbound by default).
+                axis(None, false, 4, 0),
+                axis(None, false, 4, 0),
             ],
             buttons,
+            mod_buttons: [None; 10],
             heli_centre: true,
             throttle_combined: true,
             cam_follow: true,
-            btn_cam_follow: None,
+            sys_ab_switch: false,
+            sys_ab_hold: false,
+            sys_ab_boost: 145,
+            sys_mach_cone: true,
+            sys_mach_speed: 95,
+            sys_airbrake_hold: false,
+            sys_rev_hold: false,
         }
     }
 
@@ -289,6 +443,7 @@ impl Config {
         let mut c = Self::x56_default();
         let b = |k: &str| get(k).and_then(|v| v.trim().parse::<bool>().ok());
         let n = |k: &str| get(k).and_then(|v| v.trim().parse::<u8>().ok());
+        let n16 = |k: &str| get(k).and_then(|v| v.trim().parse::<u16>().ok());
         if let Some(v) = b(K_ENABLED) {
             c.enabled = v;
         }
@@ -301,8 +456,26 @@ impl Config {
         if let Some(v) = b(K_CAM_FOLLOW) {
             c.cam_follow = v;
         }
-        if let Some(s) = get(K_BTN_CAM_FOLLOW) {
-            c.btn_cam_follow = BtnSrc::decode(&s);
+        if let Some(v) = b(K_SYS_AB_SWITCH) {
+            c.sys_ab_switch = v;
+        }
+        if let Some(v) = b(K_SYS_AB_HOLD) {
+            c.sys_ab_hold = v;
+        }
+        if let Some(v) = n(K_SYS_AB_BOOST) {
+            c.sys_ab_boost = v.clamp(115, 165);
+        }
+        if let Some(v) = b(K_SYS_MACH_CONE) {
+            c.sys_mach_cone = v;
+        }
+        if let Some(v) = n16(K_SYS_MACH_SPEED) {
+            c.sys_mach_speed = v.clamp(65, 340);
+        }
+        if let Some(v) = b(K_SYS_AIRBRAKE_HOLD) {
+            c.sys_airbrake_hold = v;
+        }
+        if let Some(v) = b(K_SYS_REV_HOLD) {
+            c.sys_rev_hold = v;
         }
         for f in FUNCS {
             let a = &mut c.axes[f as usize];
@@ -328,6 +501,11 @@ impl Config {
                 c.buttons[i] = BtnSrc::decode(&s);
             }
         }
+        for a in MOD_ACTIONS {
+            if let Some(s) = get(&format!("hotas.btn.{}", a.key())) {
+                c.mod_buttons[a as usize] = BtnSrc::decode(&s);
+            }
+        }
         c
     }
 
@@ -339,10 +517,13 @@ impl Config {
         out.push((String::from(K_HELI_CENTRE), format!("{}", self.heli_centre)));
         out.push((String::from(K_THROTTLE_COMBINED), format!("{}", self.throttle_combined)));
         out.push((String::from(K_CAM_FOLLOW), format!("{}", self.cam_follow)));
-        out.push((
-            String::from(K_BTN_CAM_FOLLOW),
-            self.btn_cam_follow.map(|s| s.encode()).unwrap_or_else(|| String::from("none")),
-        ));
+        out.push((String::from(K_SYS_AB_SWITCH), format!("{}", self.sys_ab_switch)));
+        out.push((String::from(K_SYS_AB_HOLD), format!("{}", self.sys_ab_hold)));
+        out.push((String::from(K_SYS_AB_BOOST), format!("{}", self.sys_ab_boost)));
+        out.push((String::from(K_SYS_MACH_CONE), format!("{}", self.sys_mach_cone)));
+        out.push((String::from(K_SYS_MACH_SPEED), format!("{}", self.sys_mach_speed)));
+        out.push((String::from(K_SYS_AIRBRAKE_HOLD), format!("{}", self.sys_airbrake_hold)));
+        out.push((String::from(K_SYS_REV_HOLD), format!("{}", self.sys_rev_hold)));
         for f in FUNCS {
             let a = &self.axes[f as usize];
             let k = f.key();
@@ -355,14 +536,21 @@ impl Config {
         for (i, t) in PAD_TARGETS.iter().enumerate() {
             out.push((format!("hotas.btn.{}", t.key), self.buttons[i].map(|s| s.encode()).unwrap_or_else(|| String::from("none"))));
         }
+        for a in MOD_ACTIONS {
+            out.push((
+                format!("hotas.btn.{}", a.key()),
+                self.mod_buttons[a as usize].map(|s| s.encode()).unwrap_or_else(|| String::from("none")),
+            ));
+        }
         out
     }
 
     /// Applies flat `[mod]` keys from `viper_remove_flight_ceiling.toml` (written by the launcher
-    /// custom UI: `hotas_fly`, `hotas_heli_centre`, `hotas_cam_follow`, `hotas_axis_<k>`, `hotas_btn_<k>`).
+    /// custom UI: `hotas_fly`, `sys_ab_switch`, `hotas_axis_<k>`, `hotas_btn_<k>`, ...).
     pub fn apply_launcher_overrides(&mut self, get: impl Fn(&str) -> Option<String>) {
         let b = |k: &str| get(k).and_then(|v| v.trim().parse::<bool>().ok());
         let n = |k: &str| get(k).and_then(|v| v.trim().parse::<u8>().ok());
+        let n16 = |k: &str| get(k).and_then(|v| v.trim().parse::<u16>().ok());
         if let Some(v) = b("hotas_fly") {
             self.enabled = v;
         }
@@ -375,8 +563,26 @@ impl Config {
         if let Some(v) = b("hotas_cam_follow") {
             self.cam_follow = v;
         }
-        if let Some(s) = get("hotas_btn_cam_follow") {
-            self.btn_cam_follow = BtnSrc::decode(&s);
+        if let Some(v) = b("sys_ab_switch") {
+            self.sys_ab_switch = v;
+        }
+        if let Some(v) = b("sys_ab_hold") {
+            self.sys_ab_hold = v;
+        }
+        if let Some(v) = n("sys_ab_boost") {
+            self.sys_ab_boost = v.clamp(115, 165);
+        }
+        if let Some(v) = b("sys_mach_cone") {
+            self.sys_mach_cone = v;
+        }
+        if let Some(v) = n16("sys_mach_speed") {
+            self.sys_mach_speed = v.clamp(65, 340);
+        }
+        if let Some(v) = b("sys_airbrake_hold") {
+            self.sys_airbrake_hold = v;
+        }
+        if let Some(v) = b("sys_rev_hold") {
+            self.sys_rev_hold = v;
         }
         for f in FUNCS {
             let a = &mut self.axes[f as usize];
@@ -402,6 +608,11 @@ impl Config {
                 self.buttons[i] = BtnSrc::decode(&s);
             }
         }
+        for a in MOD_ACTIONS {
+            if let Some(s) = get(&format!("hotas_btn_{}", a.key())) {
+                self.mod_buttons[a as usize] = BtnSrc::decode(&s);
+            }
+        }
     }
 
     /// All flat `[mod]` key names read from `viper_remove_flight_ceiling.toml`.
@@ -411,7 +622,13 @@ impl Config {
         out.push(String::from("hotas_heli_centre"));
         out.push(String::from("hotas_throttle_combined"));
         out.push(String::from("hotas_cam_follow"));
-        out.push(String::from("hotas_btn_cam_follow"));
+        out.push(String::from("sys_ab_switch"));
+        out.push(String::from("sys_ab_hold"));
+        out.push(String::from("sys_ab_boost"));
+        out.push(String::from("sys_mach_cone"));
+        out.push(String::from("sys_mach_speed"));
+        out.push(String::from("sys_airbrake_hold"));
+        out.push(String::from("sys_rev_hold"));
         for f in FUNCS {
             let k = f.key();
             out.push(format!("hotas_axis_{k}"));
@@ -422,6 +639,9 @@ impl Config {
         }
         for t in &PAD_TARGETS {
             out.push(format!("hotas_btn_{}", t.key));
+        }
+        for a in MOD_ACTIONS {
+            out.push(format!("hotas_btn_{}", a.key()));
         }
         out
     }
@@ -461,12 +681,23 @@ pub struct Outputs {
     pub yaw_right: Option<f32>,
     pub throttle_up: Option<f32>,
     pub throttle_down: Option<f32>,
+    pub throttle_left: Option<f32>,
+    pub throttle_right: Option<f32>,
     pub cam_x: Option<f32>,
     pub cam_y: Option<f32>,
+    pub airbrake_axis: Option<f32>,
+    pub flaps_axis: Option<f32>,
     /// Pad buttons to press (bit = pad index, as [`PadTarget::index`]).
     pub pad: u32,
-    /// Whether the dedicated "Toggle Follow Camera" HOTAS button is held down.
-    pub cam_follow_pressed: bool,
+    /// Mod-action HOTAS buttons currently held (bit = [`ModAction`] discriminant).
+    pub mod_actions: u16,
+}
+
+impl Outputs {
+    #[allow(dead_code)]
+    pub fn action_down(&self, a: ModAction) -> bool {
+        (self.mod_actions & a.bit()) != 0
+    }
 }
 
 /// -1000..=1000 as -1.0..=1.0.
@@ -593,12 +824,30 @@ pub fn compute(cfg: &Config, devs: &[Device], craft: Craft) -> Outputs {
             o.throttle_up = Some(c.max(0.0));
             o.throttle_down = Some((-c).max(0.0));
         } else {
-            o.throttle_up = Some(shape_lever(v, a));
+            let l = shape_lever(v, a);
+            o.throttle_up = Some(l);
+            o.throttle_left = Some(l);
             o.throttle_down = Some(0.0);
+        }
+    }
+    if !cfg.throttle_combined {
+        o.throttle_right = val(Func::ThrottleRight).map(|(v, a)| shape_lever(v, a));
+        // In split mode, feed the average lever to the game's base throttle so HUD/single-engine
+        // fallback stays live, while `throttle_left` and `throttle_right` keep exact per-lever values
+        // for differential multi-engine thrust.
+        if craft == Craft::Plane {
+            if let (Some(l), Some(r)) = (o.throttle_left, o.throttle_right) {
+                o.throttle_up = Some((l + r) * 0.5);
+            } else if o.throttle_up.is_none() {
+                o.throttle_up = o.throttle_right;
+                o.throttle_down = Some(0.0);
+            }
         }
     }
     o.cam_x = val(Func::CamX).map(|(v, a)| shape_centred(v, a));
     o.cam_y = val(Func::CamY).map(|(v, a)| shape_centred(v, a));
+    o.airbrake_axis = val(Func::Airbrake).map(|(v, a)| shape_lever(v, a));
+    o.flaps_axis = val(Func::Flaps).map(|(v, a)| shape_lever(v, a));
     for (i, t) in PAD_TARGETS.iter().enumerate() {
         if let Some(s) = cfg.buttons[i] {
             if button_down(devs, s) {
@@ -606,8 +855,12 @@ pub fn compute(cfg: &Config, devs: &[Device], craft: Craft) -> Outputs {
             }
         }
     }
-    if let Some(s) = cfg.btn_cam_follow {
-        o.cam_follow_pressed = button_down(devs, s);
+    for a in MOD_ACTIONS {
+        if let Some(s) = cfg.mod_buttons[a as usize] {
+            if button_down(devs, s) {
+                o.mod_actions |= a.bit();
+            }
+        }
     }
     o
 }
@@ -1176,12 +1429,16 @@ mod tests {
         let mut split = Config::x56_default();
         split.throttle_combined = false;
         assert_eq!(split.axes[Func::Throttle as usize].src.unwrap().label_for(false), "Throttle Left");
-        assert_eq!(
-            AxisSrc { vid: X56_VID, pid: X56_THROTTLE, page: 1, usage: 0x31 }.label_for(false),
-            "Throttle Right"
-        );
+        assert_eq!(split.axes[Func::ThrottleRight as usize].src.unwrap().label_for(false), "Throttle Right");
         let o_split = compute(&split, &devs_thr, Craft::Plane);
-        assert_eq!(o_split.throttle_up, Some(0.0), "split mode reads ONLY left lever (1023 = idle), ignoring right lever");
+        // Right lever is 0 (1.0 forward), left lever is 1023 (0.0 idle): throttle_right = 1.0, avg = 0.5.
+        assert!(close(o_split.throttle_right.unwrap(), 1.0), "split mode reads right lever independently");
+        assert!(o_split.throttle_up.unwrap() > 0.45 && o_split.throttle_up.unwrap() < 0.55);
+        // On a helicopter in split mode, left lever alone drives collective.
+        let mut split_heli = split.clone();
+        split_heli.heli_centre = false;
+        let o_split_h = compute(&split_heli, &devs_thr, Craft::Heli);
+        assert_eq!(o_split_h.throttle_up, Some(0.0));
         // Round-trip throttle_combined via store and launcher overrides.
         let entries = split.entries();
         assert_eq!(Config::load(|k| entries.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone())).throttle_combined, false);
@@ -1199,19 +1456,23 @@ mod tests {
         assert_eq!(c.buttons[PAD_TARGETS.iter().position(|t| t.key == "rb").unwrap()], Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 1 }));
         assert_eq!(c.buttons[PAD_TARGETS.iter().position(|t| t.key == "rt").unwrap()], None, "RT (Throttle) must NOT default to stick trigger");
 
-        // Bind Enter Aircraft (Y), Change View (X), Landing Gear (L3), and Toggle Follow Camera.
+        // Bind Enter Aircraft (Y), Change View (X), Landing Gear (L3), and Toggle Follow Camera + Flight Systems buttons.
         let y_i = PAD_TARGETS.iter().position(|t| t.key == "y").unwrap();
         let x_i = PAD_TARGETS.iter().position(|t| t.key == "x").unwrap();
         let l3_i = PAD_TARGETS.iter().position(|t| t.key == "l3").unwrap();
         c.buttons[y_i] = Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 4 });
         c.buttons[x_i] = Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 5 });
         c.buttons[l3_i] = Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 6 });
-        c.btn_cam_follow = Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 7 });
+        c.mod_buttons[ModAction::CamFollow as usize] = Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 7 });
+        c.mod_buttons[ModAction::Afterburner as usize] = Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 5 });
+        c.mod_buttons[ModAction::Airbrake as usize] = Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 6 });
 
         let mut devs = x56_devices();
-        let _ = apply_test_file(&mut devs, "0738:2221 button 1\n0738:2221 button 4\n0738:2221 button 5\n0738:2221 button 6\n0738:2221 button 7");
+        let _ = apply_test_file(&mut devs, "0738:2221 button 1\n0738:2221 button 4\n0738:2221 button 5\n0738:2221 button 6\n0738:2221 button 7\n0738:a221 button 5");
         let o_air = compute(&c, &devs, Craft::Plane);
-        assert!(o_air.cam_follow_pressed);
+        assert!(o_air.action_down(ModAction::CamFollow));
+        assert!(o_air.action_down(ModAction::Afterburner));
+        assert!(!o_air.action_down(ModAction::Airbrake));
         assert_ne!(o_air.pad & (1 << PAD_TARGETS[l3_i].index), 0);
         assert_ne!(o_air.pad & (1 << PAD_TARGETS[x_i].index), 0);
 
@@ -1219,8 +1480,11 @@ mod tests {
         let on_foot = compute_on_foot(&c, &devs);
         assert_eq!(on_foot, 1 << PAD_TARGETS[y_i].index);
 
-        // Round-trip cam_follow + btn_cam_follow + cam_x/cam_y via store and launcher TOML overrides.
+        // Round-trip cam_follow + flight-systems config + mod_buttons via store and launcher TOML overrides.
         c.cam_follow = false;
+        c.sys_ab_switch = true;
+        c.sys_ab_boost = 155;
+        c.sys_mach_speed = 110;
         let entries = c.entries();
         let loaded = Config::load(|k| entries.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone()));
         assert_eq!(loaded, c);
@@ -1228,15 +1492,37 @@ mod tests {
         let toml = [
             ("hotas_cam_follow", "false"),
             ("hotas_btn_cam_follow", "0738:a221:12"),
+            ("hotas_btn_afterburner", "0738:a221:15"),
+            ("hotas_btn_flaps_down", "0738:a221:16"),
+            ("hotas_btn_rev_thrust", "0738:a221:17"),
+            ("hotas_btn_eng1", "0738:a221:18"),
             ("hotas_axis_cam_x", "0738:a221:1:33"),
             ("hotas_axis_cam_y_invert", "true"),
+            ("hotas_axis_airbrake", "0738:a221:1:36"),
+            ("hotas_axis_flaps", "0738:a221:1:37"),
+            ("sys_ab_switch", "true"),
+            ("sys_ab_hold", "true"),
+            ("sys_ab_boost", "160"),
+            ("sys_mach_cone", "false"),
+            ("sys_mach_speed", "140"),
+            ("sys_airbrake_hold", "true"),
+            ("sys_rev_hold", "true"),
         ];
         let mut from_toml = Config::x56_default();
         from_toml.apply_launcher_overrides(|k| toml.iter().find(|(kk, _)| *kk == k).map(|(_, v)| String::from(*v)));
         assert!(!from_toml.cam_follow);
-        assert_eq!(from_toml.btn_cam_follow, Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 12 }));
+        assert_eq!(from_toml.mod_buttons[ModAction::CamFollow as usize], Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 12 }));
+        assert_eq!(from_toml.mod_buttons[ModAction::Afterburner as usize], Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 15 }));
+        assert_eq!(from_toml.mod_buttons[ModAction::FlapsDown as usize], Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 16 }));
+        assert_eq!(from_toml.mod_buttons[ModAction::RevThrust as usize], Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 17 }));
+        assert_eq!(from_toml.mod_buttons[ModAction::Eng1 as usize], Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 18 }));
         assert_eq!(from_toml.axes[Func::CamX as usize].src, Some(AxisSrc { vid: X56_VID, pid: X56_THROTTLE, page: 1, usage: 0x33 }));
         assert!(from_toml.axes[Func::CamY as usize].invert);
+        assert_eq!(from_toml.axes[Func::Airbrake as usize].src, Some(AxisSrc { vid: X56_VID, pid: X56_THROTTLE, page: 1, usage: 0x36 }));
+        assert_eq!(from_toml.axes[Func::Flaps as usize].src, Some(AxisSrc { vid: X56_VID, pid: X56_THROTTLE, page: 1, usage: 0x37 }));
+        assert!(from_toml.sys_ab_switch && from_toml.sys_ab_hold && from_toml.sys_ab_boost == 160);
+        assert!(!from_toml.sys_mach_cone && from_toml.sys_mach_speed == 140);
+        assert!(from_toml.sys_airbrake_hold && from_toml.sys_rev_hold);
         let keys = Config::launcher_keys();
         for (k, _) in &toml {
             assert!(keys.iter().any(|x| x == k), "missing launcher key {k}");

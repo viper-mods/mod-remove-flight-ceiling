@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.6.0
+
+- **New: True Root Altitude Ceiling Removal (`g_PlayerFlightCeilingZ`).**
+  - Raises GTA VI's native player flight ceiling constant (`RVA 0x0616_2460`, vanilla `700.0 m`) to `100,000 m` whenever Remove Flight Ceiling is enabled, cleanly restoring `700.0 m` when disabled or unloaded.
+- **New: 2-Stage Fighter Afterburner Switch (Dry MIL vs Wet AB).**
+  - Opt-in (`2-Stage Afterburner Switch`, off by default so vanilla jet handling is unchanged until enabled). On jets (detected via the `afterburner` bone), Dry MIL caps thrust at ~80% and suppresses the afterburner flame plume; engaging the Afterburner switch above 50% throttle lights Wet AB with tunable thrust boost (`115–165%`, default `145%`) and forces the engine afterburner flame ON (`Comp46 + 0x254 |= 0x10`). Supports toggle or hold mode via HOTAS button or `F10 > Flight Systems`.
+- **New: Mach Shock Vapor Cone & Sonic Boom.**
+  - Renders a transonic Prandtl-Glauert vapor cone via GTA VI's plane condensation pipeline (`PlaneVfx_UpdateCondensation` / `PlaneVfx_ApplyCondensationCmd`) with a bell-curve intensity profile around a tunable Mach threshold (`65–340 m/s`, default `95 m/s` tuned for GTA VI jet speeds), plus sonic boom audio (`Audio_TriggerPlaneCondensation`) and brief camera shake on Mach crossing.
+- **New: Dedicated Animated Airbrake.**
+  - Drives GTA VI's native `airbrake` control channel (`VehicleControl_SetAirbrake`, `0x3E97D654`) and aero input channels alongside smooth aerodynamic drag. Bindable as a HOTAS button (toggle or hold) or optional analog **Airbrake Axis**.
+- **New: Staged & Analog Flaps (`0% / 33% / 66% / 100%`).**
+  - Adds mappable **Flaps Down** / **Flaps Up** HOTAS buttons, an optional analog **Flaps Axis**, and in-game `Flight Systems` cycling. Deflects wing control surfaces (`PlaneAero_ComputeAirfoils`) and provides extra low-speed lift + flap drag to lower stall speed.
+- **New: Multi-Engine Split Throttle, Individual Engine Shutoffs & Airliner Thrust Reversers.**
+  - **Split Throttle**: when `X-56 Split Throttle: Combined` is OFF on multi-engine planes (`Comp18.numEngines >= 2`), Left (`Throttle / Left Lever`) and Right (`Throttle Right (Split)`, defaulting to X-56 Right Lever `Y / 0x31`) drive left and right engines independently in `Engine_Update` / `PlaneAero_EngineThrust`, producing authentic asymmetric thrust & yaw.
+  - **Individual Engine Shutoffs**: mappable HOTAS buttons & menu toggles for **Engine 1–4 Shutoff** writing `CEngine + 0x10C` to spool down/restart individual engines cleanly.
+  - **Airliner Thrust Reversers**: mappable HOTAS toggle/hold button engaging native reverse thrust (`CEngine + 0x10D`) plus reverse braking force.
+- **Updated: VIper Launcher UI (`viper_remove_flight_ceiling.ui.html`) & In-Game `F10 > Flight Systems` Menu + HUD.**
+  - Full Flight Systems toggles, sliders (`Wet AB Thrust Boost %`, `Mach Cone Threshold m/s`), new axes (`Throttle Right (Split)`, `Airbrake Axis`, `Flaps Axis`), and all 9 new Flight Systems HOTAS button bindings with Click-to-Learn, plus live `AB / MACH / BRK / FLP / REV / ENG` tags on the Altitude HUD.
+
 ## v0.5.3
 
 - **Fixed: Fixed-wing planes (`CPlane`, type 1, e.g. Lazer, Mammatus) ignoring all HOTAS axes.**

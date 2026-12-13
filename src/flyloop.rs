@@ -18,14 +18,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{RefCell, UnsafeCell};
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, AtomicUsize, Ordering::*};
 
 #[cfg(feature = "test-hook")]
 use viper::controls::{self, Control};
 use viper::{Flow, Game};
 
-use crate::fly::{self, Config, Craft, Outputs};
-use crate::{hid, inject};
+use crate::fly::{self, Config, Craft, ModAction, Outputs};
+use crate::{hid, inject, systems};
 
 const POLL_FLYING_MS: u32 = 4;
 const POLL_IDLE_MS: u32 = 16;
@@ -72,8 +72,9 @@ fn with_shared<R>(f: impl FnOnce(&mut Option<Config>) -> R) -> Option<R> {
     Some(r)
 }
 
-/// Hands a new config to the thread.
+/// Hands a new config to the thread and Flight Systems.
 pub fn publish_config(c: &Config) {
+    systems::apply_config(c.sys_config());
     for _ in 0..1000 {
         if with_shared(|s| *s = Some(c.clone())).is_some() {
             CFG.gen.fetch_add(1, AcqRel);
@@ -84,9 +85,9 @@ pub fn publish_config(c: &Config) {
 }
 
 /// The last inputs the thread computed, for the menu's live rows.
-static LAST: [AtomicU32; 8] = [const { AtomicU32::new(u32::MAX) }; 8];
+static LAST: [AtomicU32; 12] = [const { AtomicU32::new(u32::MAX) }; 12];
 static LAST_PAD: AtomicU32 = AtomicU32::new(0);
-static LAST_CAM_FOLLOW_BTN: AtomicBool = AtomicBool::new(false);
+static LAST_MOD_ACTIONS: AtomicU16 = AtomicU16::new(0);
 
 pub fn last_outputs() -> Outputs {
     let g = |i: usize| {
@@ -102,13 +103,17 @@ pub fn last_outputs() -> Outputs {
         throttle_down: g(5),
         cam_x: g(6),
         cam_y: g(7),
+        throttle_left: g(8),
+        throttle_right: g(9),
+        airbrake_axis: g(10),
+        flaps_axis: g(11),
         pad: LAST_PAD.load(Relaxed),
-        cam_follow_pressed: LAST_CAM_FOLLOW_BTN.load(Relaxed),
+        mod_actions: LAST_MOD_ACTIONS.load(Relaxed),
     }
 }
 
 /// Puts one set of inputs where the game's next read finds them.
-fn publish(o: &Outputs, craft: Option<Craft>) {
+fn publish(o: &Outputs, craft: Option<Craft>, split_enabled: bool) {
     let vals = [o.roll, o.pitch, o.yaw_left, o.yaw_right, o.throttle_up, o.throttle_down];
     let is_plane = craft == Some(Craft::Plane);
     for (i, v) in vals.iter().enumerate() {
@@ -117,16 +122,32 @@ fn publish(o: &Outputs, craft: Option<Craft>) {
         inject::set_value(6 + i, if is_plane { *v } else { None });
         LAST[i].store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
     }
-    LAST[6].store(o.cam_x.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
-    LAST[7].store(o.cam_y.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
+    let pack = |v: Option<f32>| v.map(f32::to_bits).unwrap_or(u32::MAX);
+    LAST[6].store(pack(o.cam_x), Relaxed);
+    LAST[7].store(pack(o.cam_y), Relaxed);
+    LAST[8].store(pack(o.throttle_left), Relaxed);
+    LAST[9].store(pack(o.throttle_right), Relaxed);
+    LAST[10].store(pack(o.airbrake_axis), Relaxed);
+    LAST[11].store(pack(o.flaps_axis), Relaxed);
     if craft.is_some() {
         inject::set_cam(o.cam_x, o.cam_y);
     } else {
         inject::set_cam(None, None);
     }
+    if is_plane {
+        systems::set_analog_axes(
+            split_enabled,
+            o.throttle_left,
+            o.throttle_right,
+            o.airbrake_axis,
+            o.flaps_axis,
+        );
+    } else {
+        systems::set_analog_axes(false, None, None, None, None);
+    }
     inject::set_pad(o.pad);
     LAST_PAD.store(o.pad, Relaxed);
-    LAST_CAM_FOLLOW_BTN.store(o.cam_follow_pressed, Relaxed);
+    LAST_MOD_ACTIONS.store(o.mod_actions, Relaxed);
 }
 
 pub fn craft() -> Option<Craft> {
@@ -189,10 +210,10 @@ unsafe extern "system" fn run(_: *mut c_void) -> u32 {
                 _ => None,
             };
             match craft {
-                Some(cr) => publish(&fly::compute(c, &devs, cr), Some(cr)),
+                Some(cr) => publish(&fly::compute(c, &devs, cr), Some(cr), !c.throttle_combined),
                 None => {
                     let on_foot = fly::compute_on_foot(c, &devs);
-                    publish(&Outputs { pad: on_foot, ..Default::default() }, None);
+                    publish(&Outputs { pad: on_foot, ..Default::default() }, None, false);
                 }
             }
         }
@@ -263,6 +284,7 @@ pub fn shutdown() {
 pub struct Flyer {
     pub cfg: Config,
     hooks_tried: bool,
+    sys_hooks_tried: bool,
     hooks_line: String,
     last_craft: u8,
     last_veh: usize,
@@ -270,7 +292,7 @@ pub struct Flyer {
     cam_orbited: bool,
     cam_idle_since: Option<u64>,
     cam_recenter_ticks: u8,
-    cam_follow_btn_was_down: bool,
+    prev_mod_actions: u16,
     #[cfg(feature = "test-hook")]
     test_devs: Vec<hid::Device>,
     #[cfg(feature = "test-hook")]
@@ -286,13 +308,14 @@ impl Flyer {
         Flyer {
             cfg,
             hooks_tried: false,
+            sys_hooks_tried: false,
             hooks_line: String::new(),
             last_craft: 0,
             last_veh: 0,
             cam_orbited: false,
             cam_idle_since: None,
             cam_recenter_ticks: 0,
-            cam_follow_btn_was_down: false,
+            prev_mod_actions: 0,
             #[cfg(feature = "test-hook")]
             test_devs: fly::x56_devices(),
             #[cfg(feature = "test-hook")]
@@ -379,8 +402,10 @@ fn bindings_summary(cfg: &Config) -> String {
         .enumerate()
         .filter_map(|(i, t)| cfg.buttons[i].map(|b| format!("{}={}", t.key, b.label())))
         .collect();
-    if let Some(b) = cfg.btn_cam_follow {
-        btns.push(format!("cam_follow={}", b.label()));
+    for a in fly::MOD_ACTIONS {
+        if let Some(b) = cfg.mod_buttons[a as usize] {
+            btns.push(format!("{}={}", a.key(), b.label()));
+        }
     }
     format!(
         "axes [{}] buttons [{}] follow_cam={} split_throttle={}",
@@ -422,7 +447,20 @@ pub fn apply_enabled(cfg: &Config) {
 }
 
 fn tick(g: &Game<'_>, f: &mut Flyer) {
-    let check = if f.cfg.enabled { inspect_vehicle(g) } else { None };
+    // Always install Flight Systems hooks once so root ceiling, afterburner, Mach cone,
+    // airbrake, flaps, split throttle, shutoffs & reversers work for both HOTAS and menu pilots.
+    if !f.sys_hooks_tried {
+        f.sys_hooks_tried = true;
+        let line = systems::install();
+        viper::log!("aircraft-tools: Flight Systems hooks: {line}");
+    }
+
+    // Always inspect piloted vehicle so Flight Systems attach to planes even if HOTAS is off.
+    let check = inspect_vehicle(g);
+    let plane_addr = check.as_ref().and_then(|c| (c.craft == Some(Craft::Plane)).then_some(c.addr));
+    systems::update_player_plane(g, plane_addr);
+
+    let check = if f.cfg.enabled { check } else { None };
     if let Some(ref c) = check {
         VEH_TYPE.store(c.vtype.unwrap_or(0), Relaxed);
         VEH_STATE.store(
@@ -492,7 +530,7 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
             f.cam_orbited = false;
             f.cam_idle_since = None;
             f.cam_recenter_ticks = 0;
-            publish(&Outputs::default(), None);
+            publish(&Outputs::default(), None, false);
         }
     }
     #[cfg(feature = "test-hook")]
@@ -500,10 +538,15 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
         test_tick(g, f, craft.map(|(c, _)| c));
     }
 
-    // Handle Follow Camera (Auto-Recenter) toggle button & smooth auto-recenter while flying.
+    // Handle Follow Camera + Flight Systems HOTAS button bindings while flying.
     if code != 0 && f.cfg.enabled {
         let out = last_outputs();
-        if out.cam_follow_pressed && !f.cam_follow_btn_was_down {
+        let prev = f.prev_mod_actions;
+        let now_a = out.mod_actions;
+        let rising = |a: ModAction| (now_a & a.bit()) != 0 && (prev & a.bit()) == 0;
+        let held = |a: ModAction| (now_a & a.bit()) != 0;
+
+        if rising(ModAction::CamFollow) {
             f.cfg.cam_follow = !f.cfg.cam_follow;
             let _ = g.store().set(fly::K_CAM_FOLLOW, f.cfg.cam_follow);
             publish_config(&f.cfg);
@@ -520,7 +563,58 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
                 f.cam_idle_since = None;
             }
         }
-        f.cam_follow_btn_was_down = out.cam_follow_pressed;
+
+        if code == 1 {
+            // Afterburner switch (toggle or hold mode).
+            if f.cfg.mod_buttons[ModAction::Afterburner as usize].is_some() {
+                if f.cfg.sys_ab_hold {
+                    systems::set_afterburner_on(held(ModAction::Afterburner));
+                } else if rising(ModAction::Afterburner) {
+                    let on = systems::toggle_afterburner();
+                    let _ = g.notify(if on { "Afterburner: WET AB ARMED" } else { "Afterburner: DRY MIL" });
+                }
+            }
+            // Airbrake (toggle or hold mode).
+            if f.cfg.mod_buttons[ModAction::Airbrake as usize].is_some() {
+                if f.cfg.sys_airbrake_hold {
+                    systems::set_airbrake_btn(held(ModAction::Airbrake));
+                } else if rising(ModAction::Airbrake) {
+                    let on = systems::toggle_airbrake();
+                    let _ = g.notify(if on { "Airbrake: DEPLOYED" } else { "Airbrake: RETRACTED" });
+                }
+            }
+            // Staged Flaps Down / Up (0% / 33% / 66% / 100%).
+            if rising(ModAction::FlapsDown) {
+                let s = systems::flaps_down();
+                let _ = g.notify(&format!("Flaps: {}", systems::flaps_stage_label(s)));
+            }
+            if rising(ModAction::FlapsUp) {
+                let s = systems::flaps_up();
+                let _ = g.notify(&format!("Flaps: {}", systems::flaps_stage_label(s)));
+            }
+            // Airliner / Multi-engine Thrust Reversers (toggle or hold mode).
+            if f.cfg.mod_buttons[ModAction::RevThrust as usize].is_some() {
+                if f.cfg.sys_rev_hold {
+                    systems::set_rev_thrust(held(ModAction::RevThrust));
+                } else if rising(ModAction::RevThrust) {
+                    let on = systems::toggle_rev_thrust();
+                    let _ = g.notify(if on { "Thrust Reversers: ENGAGED" } else { "Thrust Reversers: STOWED" });
+                }
+            }
+            // Individual Engine 1-4 Shutoffs.
+            for (idx, act) in [
+                (0usize, ModAction::Eng1),
+                (1, ModAction::Eng2),
+                (2, ModAction::Eng3),
+                (3, ModAction::Eng4),
+            ] {
+                if rising(act) {
+                    let off = systems::toggle_engine_off(idx);
+                    let _ = g.notify(&format!("Engine {}: {}", idx + 1, if off { "SHUT OFF" } else { "RUNNING" }));
+                }
+            }
+        }
+        f.prev_mod_actions = now_a;
 
         let cx = out.cam_x.unwrap_or(0.0).abs();
         let cy = out.cam_y.unwrap_or(0.0).abs();
@@ -543,7 +637,7 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
             f.cam_recenter_ticks -= 1;
         }
     } else {
-        f.cam_follow_btn_was_down = false;
+        f.prev_mod_actions = 0;
     }
 }
 
@@ -579,6 +673,50 @@ fn test_tick(g: &Game<'_>, f: &mut Flyer, craft: Option<Craft>) {
                     }
                 }
             }
+            ["sys", key, val] => {
+                let on = *val == "1" || *val == "true" || *val == "on";
+                match *key {
+                    "ab_switch" => {
+                        f.cfg.sys_ab_switch = on;
+                        systems::apply_config(f.cfg.sys_config());
+                    }
+                    "ab" => systems::set_afterburner_on(on),
+                    "ab_boost" => {
+                        if let Ok(v) = val.parse::<u8>() {
+                            f.cfg.sys_ab_boost = v.clamp(115, 165);
+                            systems::apply_config(f.cfg.sys_config());
+                        }
+                    }
+                    "mach_cone" => {
+                        f.cfg.sys_mach_cone = on;
+                        systems::apply_config(f.cfg.sys_config());
+                    }
+                    "mach_speed" => {
+                        if let Ok(v) = val.parse::<u16>() {
+                            f.cfg.sys_mach_speed = v.clamp(65, 340);
+                            systems::apply_config(f.cfg.sys_config());
+                        }
+                    }
+                    "airbrake" => systems::set_airbrake_btn(on),
+                    "flaps" => {
+                        if let Ok(s) = val.parse::<u8>() {
+                            systems::set_flaps_stage(s);
+                        }
+                    }
+                    "rev" => systems::set_rev_thrust(on),
+                    "split" => {
+                        f.cfg.throttle_combined = !on;
+                    }
+                    "eng1_off" => systems::set_engine_off(0, on),
+                    "eng2_off" => systems::set_engine_off(1, on),
+                    "eng3_off" => systems::set_engine_off(2, on),
+                    "eng4_off" => systems::set_engine_off(3, on),
+                    "ceiling" => {
+                        let _ = systems::set_root_ceiling(on);
+                    }
+                    _ => {}
+                }
+            }
             _ => {
                 dev_lines.push_str(line);
                 dev_lines.push('\n');
@@ -597,7 +735,7 @@ fn test_tick(g: &Game<'_>, f: &mut Flyer, craft: Option<Craft>) {
         None => Outputs { pad: fly::compute_on_foot(&f.cfg, &f.test_devs), ..Default::default() },
     };
     out.pad |= pad_extra;
-    publish(&out, craft);
+    publish(&out, craft, !f.cfg.throttle_combined);
     if craft.is_some() {
         let base = inject::SLOT_IDS.len();
         let n = acts.len().min(inject::SLOTS - base);
@@ -646,7 +784,7 @@ fn test_tick(g: &Game<'_>, f: &mut Flyer, craft: Option<Craft>) {
         .map(|&id| format!("{id}={:.2}", controls::value(g, Control::from_hash(inject::action_hash(id)))))
         .collect();
     viper::log!(
-        "aircraft-tools: HOTAS test: craft {:?} type {:?} gear {:?} active {:?} follow={} out {:?} | reads {:?} swapped {:?} pad updates {} | held {:?} | values {} | cam rot {:?} fov {:.1} | pos {} vel {} rot {} | states {} acts {:?}",
+        "aircraft-tools: HOTAS test: craft {:?} type {:?} gear {:?} active {:?} follow={} out {:?} | reads {:?} swapped {:?} pad updates {} | held {:?} | values {} | cam rot {:?} fov {:.1} | pos {} vel {} rot {} | {} | states {} acts {:?}",
         craft,
         vtype,
         gear,
@@ -663,6 +801,7 @@ fn test_tick(g: &Game<'_>, f: &mut Flyer, craft: Option<Craft>) {
         pos,
         vel,
         rot,
+        systems::diag_line(),
         states_line(),
         acts
     );

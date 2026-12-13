@@ -141,6 +141,33 @@
     font-size: 11px;
   }
 
+  .slider-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .slider-ctrl {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex: 0 0 210px;
+  }
+  .slider-ctrl input[type="range"] {
+    flex: 1;
+    accent-color: var(--cyan);
+    cursor: pointer;
+  }
+  .slider-val {
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--cyan);
+    min-width: 58px;
+    text-align: right;
+  }
+
   /* Named flight indicator strip */
   .indicator-grid {
     display: grid;
@@ -622,6 +649,88 @@
     </div>
   </div>
 
+  <!-- 2b. Flight Systems (v0.6.0): Afterburner, Mach Cone, Airbrake, Flaps, Multi-Engine & Reversers -->
+  <div class="card">
+    <div class="card-head">
+      <span class="section-title">Flight Systems (Afterburner, Mach Cone, Airbrake, Flaps &amp; Reversers)</span>
+      <span class="badge live">v0.6.0 &middot; Engine-level</span>
+    </div>
+    <div class="toggle-list">
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>2-Stage Fighter Afterburner Switch (Dry MIL / Wet AB)</strong>
+          <span>Jets cap at Dry MIL (~80%, no afterburner flame) until Afterburner switch is engaged (&gt;50% throttle = Wet AB boost &amp; forced flame). Off = vanilla jet feel</span>
+        </div>
+        <label class="switch">
+          <input id="sys_ab_switch" type="checkbox" />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Afterburner Button: Hold Mode</strong>
+          <span>Off: press button once to toggle Dry MIL / Wet AB. On: Wet AB only while button or latched switch is held</span>
+        </div>
+        <label class="switch">
+          <input id="sys_ab_hold" type="checkbox" />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="slider-row">
+        <div class="toggle-copy">
+          <strong>Wet Afterburner Thrust Boost</strong>
+          <span>Effective jet thrust multiplier when Wet AB is active (115%–165%)</span>
+        </div>
+        <div class="slider-ctrl">
+          <input id="sys_ab_boost" type="range" min="115" max="165" step="5" value="145" />
+          <span id="sys_ab_boost_val" class="slider-val">145%</span>
+        </div>
+      </div>
+      <div class="divider"></div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Mach Shock Vapor Cone &amp; Sonic Boom</strong>
+          <span>Renders transonic vapor cone &amp; triggers sonic boom audio + brief camera shake when jets cross Mach speed</span>
+        </div>
+        <label class="switch">
+          <input id="sys_mach_cone" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="slider-row">
+        <div class="toggle-copy">
+          <strong>Mach Cone Threshold Speed</strong>
+          <span>Transonic band centre in m/s (default 95 m/s tuned for GTA VI jet speeds; raise up to 340 m/s for real Mach 1)</span>
+        </div>
+        <div class="slider-ctrl">
+          <input id="sys_mach_speed" type="range" min="65" max="340" step="5" value="95" />
+          <span id="sys_mach_speed_val" class="slider-val">95 m/s</span>
+        </div>
+      </div>
+      <div class="divider"></div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Airbrake Button: Hold Mode</strong>
+          <span>Off: Airbrake button toggles deployed/retracted. On: Airbrake deployed only while held (or bind an analog Airbrake Axis below)</span>
+        </div>
+        <label class="switch">
+          <input id="sys_airbrake_hold" type="checkbox" />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Thrust Reversers Button: Hold Mode</strong>
+          <span>Off: Thrust Reverser button toggles reverse braking on/off for jets &amp; multi-engine airliners. On: reverse thrust only while held</span>
+        </div>
+        <label class="switch">
+          <input id="sys_rev_hold" type="checkbox" />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+    </div>
+  </div>
+
   <!-- 3. Flight Axes Binding Editor -->
   <div class="card">
     <div class="card-head">
@@ -720,9 +829,12 @@
     { key: "roll", name: "Roll", centred: true, defSrc: "0738:2221:1:30", defInv: false, defDz: 4, defCurve: 1, defSens: 100 },
     { key: "pitch", name: "Pitch", centred: true, defSrc: "0738:2221:1:31", defInv: false, defDz: 4, defCurve: 1, defSens: 100 },
     { key: "yaw", name: "Yaw (Rudder)", centred: true, defSrc: "0738:2221:1:35", defInv: false, defDz: 8, defCurve: 1, defSens: 100 },
-    { key: "throttle", name: "Throttle / Collective", centred: false, defSrc: "0738:a221:1:30", defInv: true, defDz: 4, defCurve: 0, defSens: 100 },
+    { key: "throttle", name: "Throttle / Left Lever", centred: false, defSrc: "0738:a221:1:30", defInv: true, defDz: 4, defCurve: 0, defSens: 100 },
+    { key: "throttle_right", name: "Throttle Right (Split)", centred: false, defSrc: "0738:a221:1:31", defInv: true, defDz: 4, defCurve: 0, defSens: 100 },
     { key: "cam_x", name: "Camera Orbit X", centred: true, defSrc: "0738:2221:1:33", defInv: false, defDz: 8, defCurve: 1, defSens: 100 },
     { key: "cam_y", name: "Camera Orbit Y", centred: true, defSrc: "0738:2221:1:34", defInv: false, defDz: 8, defCurve: 1, defSens: 100 },
+    { key: "airbrake", name: "Airbrake Axis (Optional)", centred: false, defSrc: "", defInv: false, defDz: 4, defCurve: 0, defSens: 100 },
+    { key: "flaps", name: "Flaps Axis (Optional)", centred: false, defSrc: "", defInv: false, defDz: 4, defCurve: 0, defSens: 100 },
   ];
 
   const HID_USAGES = [
@@ -756,6 +868,15 @@
     { key: "l3", name: "L3", hint: "Landing gear / horn", def: "" },
     { key: "x", name: "X / Square", hint: "Change camera view / yaw left", def: "" },
     { key: "cam_follow", name: "Mod Toggle", hint: "Toggle Follow Camera", def: "" },
+    { key: "afterburner", name: "Flight Sys", hint: "Afterburner Switch (Dry MIL / Wet AB)", def: "" },
+    { key: "airbrake", name: "Flight Sys", hint: "Airbrake (Deploy / Retract)", def: "" },
+    { key: "flaps_down", name: "Flight Sys", hint: "Flaps Down (+1 stage: 0/33/66/100%)", def: "" },
+    { key: "flaps_up", name: "Flight Sys", hint: "Flaps Up (-1 stage)", def: "" },
+    { key: "rev_thrust", name: "Flight Sys", hint: "Airliner Thrust Reversers", def: "" },
+    { key: "eng1", name: "Flight Sys", hint: "Engine 1 Shutoff / Restart", def: "" },
+    { key: "eng2", name: "Flight Sys", hint: "Engine 2 Shutoff / Restart", def: "" },
+    { key: "eng3", name: "Flight Sys", hint: "Engine 3 Shutoff / Restart", def: "" },
+    { key: "eng4", name: "Flight Sys", hint: "Engine 4 Shutoff / Restart", def: "" },
     { key: "r3", name: "R3", hint: "Look behind", def: "" },
     { key: "a", name: "A / Cross", hint: "Handbrake / drop projectile", def: "" },
     { key: "b", name: "B / Circle", hint: "Yaw right / duck", def: "" },
@@ -965,6 +1086,13 @@
       hotas_heli_centre: true,
       hotas_throttle_combined: true,
       hotas_cam_follow: true,
+      sys_ab_switch: false,
+      sys_ab_hold: false,
+      sys_ab_boost: 145,
+      sys_mach_cone: true,
+      sys_mach_speed: 95,
+      sys_airbrake_hold: false,
+      sys_rev_hold: false,
       flight_enabled: true,
       ceiling_removed: true,
       hud_enabled: true,
@@ -1567,6 +1695,15 @@
     $("hotas_heli_centre").checked = state.hotas_heli_centre;
     $("hotas_throttle_combined").checked = state.hotas_throttle_combined;
     $("hotas_cam_follow").checked = state.hotas_cam_follow;
+    $("sys_ab_switch").checked = state.sys_ab_switch;
+    $("sys_ab_hold").checked = state.sys_ab_hold;
+    $("sys_ab_boost").value = String(state.sys_ab_boost);
+    $("sys_ab_boost_val").textContent = `${state.sys_ab_boost}%`;
+    $("sys_mach_cone").checked = state.sys_mach_cone;
+    $("sys_mach_speed").value = String(state.sys_mach_speed);
+    $("sys_mach_speed_val").textContent = `${state.sys_mach_speed} m/s`;
+    $("sys_airbrake_hold").checked = state.sys_airbrake_hold;
+    $("sys_rev_hold").checked = state.sys_rev_hold;
     $("flight_enabled").checked = state.flight_enabled;
     $("ceiling_removed").checked = state.ceiling_removed;
     $("hud_enabled").checked = state.hud_enabled;
@@ -1588,6 +1725,13 @@
     next.hotas_heli_centre = parseBool(mod.hotas_heli_centre, true);
     next.hotas_throttle_combined = parseBool(mod.hotas_throttle_combined, true);
     next.hotas_cam_follow = parseBool(mod.hotas_cam_follow, true);
+    next.sys_ab_switch = parseBool(mod.sys_ab_switch, false);
+    next.sys_ab_hold = parseBool(mod.sys_ab_hold, false);
+    next.sys_ab_boost = parseIntClamped(mod.sys_ab_boost, 145, 115, 165);
+    next.sys_mach_cone = parseBool(mod.sys_mach_cone, true);
+    next.sys_mach_speed = parseIntClamped(mod.sys_mach_speed, 95, 65, 340);
+    next.sys_airbrake_hold = parseBool(mod.sys_airbrake_hold, false);
+    next.sys_rev_hold = parseBool(mod.sys_rev_hold, false);
     next.flight_enabled = parseBool(mod.flight_enabled, true);
     next.ceiling_removed = parseBool(mod.ceiling_removed, true);
     next.hud_enabled = parseBool(mod.hud_enabled, true);
@@ -1628,6 +1772,13 @@
       hotas_heli_centre: $("hotas_heli_centre").checked,
       hotas_throttle_combined: $("hotas_throttle_combined").checked,
       hotas_cam_follow: $("hotas_cam_follow").checked,
+      sys_ab_switch: $("sys_ab_switch").checked,
+      sys_ab_hold: $("sys_ab_hold").checked,
+      sys_ab_boost: parseIntClamped($("sys_ab_boost").value, 145, 115, 165),
+      sys_mach_cone: $("sys_mach_cone").checked,
+      sys_mach_speed: parseIntClamped($("sys_mach_speed").value, 95, 65, 340),
+      sys_airbrake_hold: $("sys_airbrake_hold").checked,
+      sys_rev_hold: $("sys_rev_hold").checked,
       flight_enabled: $("flight_enabled").checked,
       ceiling_removed: $("ceiling_removed").checked,
       hud_enabled: $("hud_enabled").checked,
@@ -1660,6 +1811,15 @@
     lastDeviceSig = "";
     renderAxesEditor();
     refreshIndicatorLabels();
+  });
+
+  $("sys_ab_boost").addEventListener("input", () => {
+    state.sys_ab_boost = parseIntClamped($("sys_ab_boost").value, 145, 115, 165);
+    $("sys_ab_boost_val").textContent = `${state.sys_ab_boost}%`;
+  });
+  $("sys_mach_speed").addEventListener("input", () => {
+    state.sys_mach_speed = parseIntClamped($("sys_mach_speed").value, 95, 65, 340);
+    $("sys_mach_speed_val").textContent = `${state.sys_mach_speed} m/s`;
   });
 
   $("resetX56Btn").addEventListener("click", () => {

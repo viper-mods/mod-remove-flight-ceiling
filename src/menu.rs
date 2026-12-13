@@ -11,8 +11,8 @@ use core::cell::RefCell;
 use viper::menu::{Event, Input, Menu, MenuHandler, Page, Row};
 use viper::{Flow, Game, Result};
 
-use crate::fly::{self, Func, FUNCS, PAD_TARGETS};
-use crate::{current_vehicle, flight, flyloop, hangar, hid, hotas, with_target_vehicle, State};
+use crate::fly::{self, Func, ModAction, FUNCS, MOD_ACTIONS, PAD_TARGETS};
+use crate::{current_vehicle, flight, flyloop, hangar, hid, hotas, systems, with_target_vehicle, State};
 
 const PAGE_MAIN: u32 = 0;
 const PAGE_FLIGHT: u32 = 1;
@@ -26,6 +26,25 @@ const PAGE_FLY: u32 = 13;
 const PAGE_AXES: u32 = 14;
 const PAGE_AXIS: u32 = 15;
 const PAGE_BUTTONS: u32 = 16;
+const PAGE_SYSTEMS: u32 = 17;
+
+// Flight Systems page.
+const ROW_SYS_STATUS: usize = 0;
+const ROW_SYS_AB_SWITCH: usize = 1;
+const ROW_SYS_AB_LIVE: usize = 2;
+const ROW_SYS_AB_HOLD: usize = 3;
+const ROW_SYS_AB_BOOST: usize = 4;
+const ROW_SYS_MACH_CONE: usize = 5;
+const ROW_SYS_MACH_SPEED: usize = 6;
+const ROW_SYS_AIRBRAKE_LIVE: usize = 7;
+const ROW_SYS_AIRBRAKE_HOLD: usize = 8;
+const ROW_SYS_FLAPS_STAGE: usize = 9;
+const ROW_SYS_REV_LIVE: usize = 10;
+const ROW_SYS_REV_HOLD: usize = 11;
+const ROW_SYS_ENG1: usize = 12;
+const ROW_SYS_ENG2: usize = 13;
+const ROW_SYS_ENG3: usize = 14;
+const ROW_SYS_ENG4: usize = 15;
 
 // HOTAS page.
 const ROW_FLY_ON: usize = 0;
@@ -54,13 +73,14 @@ const LEARN_MS: u64 = 8_000;
 enum LearnFor {
     Axis(Func),
     Button(usize),
-    CamFollowButton,
+    ModAction(ModAction),
 }
 
 // Top page.
 const ROW_FLIGHT: usize = 0;
-const ROW_HANGAR: usize = 1;
-const ROW_HOTAS: usize = 2;
+const ROW_SYSTEMS: usize = 1;
+const ROW_HANGAR: usize = 2;
+const ROW_HOTAS: usize = 3;
 
 // Section pages: row 0 is the section's on/off switch.
 const ROW_SECTION_ON: usize = 0;
@@ -153,13 +173,28 @@ impl ToolsMenu {
     fn build_main(&self, g: &Game<'_>) -> Page {
         // Titles fit about 440 px of 40 px bold (some 17 characters) and row labels about 270 px
         // of 19 px text (some 28): live values go in a row's detail instead.
+        let sys = systems::status();
+        let sys_detail = if !sys.is_plane {
+            String::from("plane")
+        } else if sys.is_jet {
+            if sys.ab_wet_active {
+                String::from("WET AB")
+            } else {
+                String::from("jet")
+            }
+        } else {
+            format!("{} eng", sys.num_engines.max(1))
+        };
         Page::new(
             PAGE_MAIN,
             "Aircraft Tools",
             vec![
                 Row::submenu("Flight Ceiling & HUD")
                     .detail(altitude_hint(g))
-                    .description("No ~850m ceiling, no stalls, altitude readout, lift boost"),
+                    .description("Root ceiling removal, no stalls, altitude readout, lift boost"),
+                Row::submenu("Flight Systems")
+                    .detail(sys_detail)
+                    .description("Afterburner switch, Mach vapor cone, airbrake, flaps, split engines & reversers"),
                 Row::submenu("My Hangar")
                     .description("Own aircraft and park them on spots where they wait for you"),
                 Row::submenu("HOTAS")
@@ -758,6 +793,139 @@ impl ToolsMenu {
         Page::new(PAGE_AXES, "HOTAS Axes", rows)
     }
 
+    fn build_systems(&self) -> Page {
+        let c = self.flyer_cfg();
+        let s = systems::status();
+        let kind = if !s.is_plane {
+            "not in a plane"
+        } else if s.is_jet {
+            "Jet"
+        } else {
+            "Prop/Multi"
+        };
+        let status_detail = if s.is_plane {
+            format!("{} ({}E)", kind, s.num_engines.max(1))
+        } else {
+            String::from("idle")
+        };
+        let eng_row = |idx: usize, name: &str| {
+            let on = !systems::is_engine_off(idx);
+            Row::toggle(name, on).description(format!(
+                "On = running, Off = shut down individually (Comp18 +0x10C). Bindable on HOTAS -> Buttons"
+            ))
+        };
+        Page::new(
+            PAGE_SYSTEMS,
+            "Flight Systems",
+            vec![
+                Row::action("Status").detail(status_detail).description(format!(
+                    "Ceiling {:.0}m | {:.0} m/s | AB:{} | Mach:{} | BRK:{:.0}% | FLP:{} | REV:{}",
+                    s.ceiling_z_live,
+                    s.speed_ms,
+                    if !c.sys_ab_switch { "vanilla" } else if s.ab_wet_active { "WET" } else if s.ab_switch_on { "ARM" } else { "MIL" },
+                    if s.mach_active { "CONE" } else { "off" },
+                    s.airbrake * 100.0,
+                    systems::flaps_stage_label(s.flaps_stage),
+                    if s.rev_thrust_on { "ON" } else { "off" },
+                )),
+                Row::toggle("2-Stage Afterburner Switch", c.sys_ab_switch).description(
+                    "Jets: Dry MIL caps thrust (~80%) & hides plume until Afterburner switch is ON (>50% throttle = Wet AB)",
+                ),
+                Row::toggle("Afterburner: Wet AB", s.ab_switch_on).description(
+                    "Live Afterburner switch (also bindable to any HOTAS button in HOTAS -> Buttons)",
+                ),
+                Row::toggle("Afterburner: Hold Mode", c.sys_ab_hold).description(
+                    "Off: HOTAS Afterburner button toggles Dry/Wet. On: Wet AB only while switch/button is held",
+                ),
+                Row::action("Wet AB Thrust Boost")
+                    .detail(format!("{}%", c.sys_ab_boost))
+                    .description("Thrust multiplier in Wet Afterburner (cycles 120% - 165%)"),
+                Row::toggle("Mach Vapor Cone & Boom", c.sys_mach_cone).description(
+                    "Renders transonic shock vapor cone & triggers sonic boom audio + shake when jets cross Mach speed",
+                ),
+                Row::action("Mach Cone Speed")
+                    .detail(format!("{} m/s", c.sys_mach_speed))
+                    .description("Transonic threshold for vapor cone & sonic boom (default 95 m/s for GTA VI jet scale)"),
+                Row::toggle("Airbrake", s.airbrake > 0.5).description(
+                    "Deploys animated airbrakes & aero drag (also bindable to a HOTAS button or analog axis)",
+                ),
+                Row::toggle("Airbrake: Hold Mode", c.sys_airbrake_hold).description(
+                    "Off: HOTAS Airbrake button toggles. On: Airbrake deployed only while button is held",
+                ),
+                Row::action("Flaps Stage")
+                    .detail(systems::flaps_stage_label(s.flaps_stage))
+                    .description("Cycles flaps (0% / 33% / 66% / 100%) — deflects wing surfaces & adds low-speed lift + drag"),
+                Row::toggle("Thrust Reversers", s.rev_thrust_on).description(
+                    "Engages native reverse thrust (+0x10D) & braking force on jets and multi-engine airliners",
+                ),
+                Row::toggle("Reversers: Hold Mode", c.sys_rev_hold).description(
+                    "Off: HOTAS Thrust Reversers button toggles. On: active only while held",
+                ),
+                eng_row(0, "Engine 1 Running"),
+                eng_row(1, "Engine 2 Running"),
+                eng_row(2, "Engine 3 Running"),
+                eng_row(3, "Engine 4 Running"),
+            ],
+        )
+    }
+
+    fn systems_event(&mut self, g: &Game<'_>, menu: &mut Menu, row: usize, on: Option<bool>) {
+        match (row, on) {
+            (ROW_SYS_AB_SWITCH, Some(on)) => {
+                self.set_fly(g, |c| c.sys_ab_switch = on);
+                let _ = g.notify(if on { "2-Stage Afterburner: ON (Dry MIL / Wet AB)" } else { "2-Stage Afterburner: OFF (vanilla)" });
+            }
+            (ROW_SYS_AB_LIVE, Some(on)) => {
+                systems::set_afterburner_on(on);
+                let _ = g.notify(if on { "Afterburner: WET AB ARMED" } else { "Afterburner: DRY MIL" });
+            }
+            (ROW_SYS_AB_HOLD, Some(on)) => self.set_fly(g, |c| c.sys_ab_hold = on),
+            (ROW_SYS_AB_BOOST, None) => {
+                let next = {
+                    let cur = self.flyer_cfg().sys_ab_boost;
+                    let k = fly::AB_BOOST_STEPS.iter().position(|&v| v == cur).map(|k| k + 1).unwrap_or(0);
+                    fly::AB_BOOST_STEPS[k % fly::AB_BOOST_STEPS.len()]
+                };
+                self.set_fly(g, |c| c.sys_ab_boost = next);
+                let _ = g.notify(&format!("Wet AB Thrust Boost: {next}%"));
+            }
+            (ROW_SYS_MACH_CONE, Some(on)) => {
+                self.set_fly(g, |c| c.sys_mach_cone = on);
+                let _ = g.notify(if on { "Mach Vapor Cone & Boom: ON" } else { "Mach Vapor Cone & Boom: OFF" });
+            }
+            (ROW_SYS_MACH_SPEED, None) => {
+                let next = {
+                    let cur = self.flyer_cfg().sys_mach_speed;
+                    let k = fly::MACH_SPEED_STEPS.iter().position(|&v| v == cur).map(|k| k + 1).unwrap_or(0);
+                    fly::MACH_SPEED_STEPS[k % fly::MACH_SPEED_STEPS.len()]
+                };
+                self.set_fly(g, |c| c.sys_mach_speed = next);
+                let _ = g.notify(&format!("Mach Cone Speed: {next} m/s"));
+            }
+            (ROW_SYS_AIRBRAKE_LIVE, Some(on)) => {
+                systems::set_airbrake_btn(on);
+                let _ = g.notify(if on { "Airbrake: DEPLOYED" } else { "Airbrake: RETRACTED" });
+            }
+            (ROW_SYS_AIRBRAKE_HOLD, Some(on)) => self.set_fly(g, |c| c.sys_airbrake_hold = on),
+            (ROW_SYS_FLAPS_STAGE, None) => {
+                let s = systems::cycle_flaps();
+                let _ = g.notify(&format!("Flaps: {}", systems::flaps_stage_label(s)));
+            }
+            (ROW_SYS_REV_LIVE, Some(on)) => {
+                systems::set_rev_thrust(on);
+                let _ = g.notify(if on { "Thrust Reversers: ENGAGED" } else { "Thrust Reversers: STOWED" });
+            }
+            (ROW_SYS_REV_HOLD, Some(on)) => self.set_fly(g, |c| c.sys_rev_hold = on),
+            (ROW_SYS_ENG1, Some(on)) => systems::set_engine_off(0, !on),
+            (ROW_SYS_ENG2, Some(on)) => systems::set_engine_off(1, !on),
+            (ROW_SYS_ENG3, Some(on)) => systems::set_engine_off(2, !on),
+            (ROW_SYS_ENG4, Some(on)) => systems::set_engine_off(3, !on),
+            (ROW_SYS_STATUS, None) => {}
+            _ => {}
+        }
+        Self::refresh(menu, self.build_systems());
+    }
+
     fn build_axis(&self) -> Page {
         let f = self.open_axis;
         let c = self.flyer_cfg();
@@ -770,7 +938,7 @@ impl ToolsMenu {
             Func::Throttle if flyloop::craft() == Some(fly::Craft::Heli) && c.heli_centre => {
                 now_in.map(|v| fly::shape_centred(v, &a))
             }
-            Func::Throttle => now_in.map(|v| fly::shape_lever(v, &a)),
+            f if f.is_lever() => now_in.map(|v| fly::shape_lever(v, &a)),
             _ => now_in.map(|v| fly::shape_centred(v, &a)),
         };
         let pct = |v: Option<f32>| v.map(|v| format!("{:+.0}", v * 100.0)).unwrap_or_else(|| String::from("--"));
@@ -786,11 +954,11 @@ impl ToolsMenu {
                     "Pick, then move the control you want for this all the way within 8 s",
                 ),
                 Row::toggle("Invert", a.invert).description(match f {
-                    Func::Throttle => "On: lever forward = full power (the X-56 needs this)",
+                    Func::Throttle | Func::ThrottleRight => "On: lever forward = full power (the X-56 needs this)",
                     _ => "Reverses the direction",
                 }),
                 Row::action("Deadzone").detail(format!("{}%", a.deadzone)).description(match f {
-                    Func::Throttle => "Travel ignored at idle (helicopter: around the middle)",
+                    f if f.is_lever() => "Travel ignored at the idle/retracted end (helicopter: around the middle)",
                     _ => "Travel ignored around the centre",
                 }),
                 Row::action("Response").detail(fly::CURVES[a.curve as usize].0).description(
@@ -824,14 +992,17 @@ impl ToolsMenu {
                 ))
             })
             .collect();
-        let cf_detail = if self.learning(LearnFor::CamFollowButton).is_some() {
-            String::from("press it...")
-        } else {
-            c.btn_cam_follow.map(|b| b.label()).unwrap_or_else(|| String::from("none"))
-        };
-        rows.push(Row::action("Toggle Follow Camera").detail(cf_detail).description(
-            "Switches Follow Camera (Auto-Recenter) ON/OFF mid-flight. Pick, then press a HOTAS button (same again unbinds)",
-        ));
+        for a in MOD_ACTIONS {
+            let detail = if self.learning(LearnFor::ModAction(a)).is_some() {
+                String::from("press it...")
+            } else {
+                c.mod_buttons[a as usize].map(|b| b.label()).unwrap_or_else(|| String::from("none"))
+            };
+            rows.push(Row::action(a.name()).detail(detail).description(format!(
+                "{}. Pick, then press a HOTAS button (same again unbinds)",
+                a.hint()
+            )));
+        }
         Page::new(PAGE_BUTTONS, "HOTAS Buttons", rows)
     }
 
@@ -913,7 +1084,7 @@ impl ToolsMenu {
         let _ = g.help_text(
             match what {
                 LearnFor::Axis(_) => "Move the HOTAS control you want, all the way",
-                LearnFor::Button(_) | LearnFor::CamFollowButton => "Press the HOTAS button or hat direction you want",
+                LearnFor::Button(_) | LearnFor::ModAction(_) => "Press the HOTAS button or hat direction you want",
             },
             LEARN_MS as u32,
         );
@@ -978,16 +1149,17 @@ impl ToolsMenu {
                     return;
                 }
             }
-            LearnFor::CamFollowButton => {
+            LearnFor::ModAction(act) => {
                 if let Some(b) = fly::new_button(&start, &devs) {
                     let mut msg = String::new();
                     self.set_fly(g, |c| {
-                        if c.btn_cam_follow == Some(b) {
-                            c.btn_cam_follow = None;
-                            msg = String::from("Toggle Follow Camera: unbound");
+                        let slot = &mut c.mod_buttons[act as usize];
+                        if *slot == Some(b) {
+                            *slot = None;
+                            msg = format!("{}: unbound", act.name());
                         } else {
-                            c.btn_cam_follow = Some(b);
-                            msg = format!("Toggle Follow Camera = {}", b.label());
+                            *slot = Some(b);
+                            msg = format!("{} = {}", act.name(), b.label());
                         }
                     });
                     let _ = g.notify(&msg);
@@ -1075,6 +1247,10 @@ impl MenuHandler for ToolsMenu {
             } => menu.push(self.build_flight(g)),
             Event::Selected {
                 page: PAGE_MAIN,
+                row: ROW_SYSTEMS,
+            } => menu.push(self.build_systems()),
+            Event::Selected {
+                page: PAGE_MAIN,
                 row: ROW_HANGAR,
             } => {
                 let page = self.build_hangar(g);
@@ -1086,6 +1262,8 @@ impl MenuHandler for ToolsMenu {
             } => {
                 menu.push(self.build_fly(g));
             }
+            Event::Selected { page: PAGE_SYSTEMS, row } => self.systems_event(g, menu, row, None),
+            Event::Toggled { page: PAGE_SYSTEMS, row, on } => self.systems_event(g, menu, row, Some(on)),
             Event::Selected { page: PAGE_FLY, row } => self.fly_event(g, menu, row, None),
             Event::Toggled { page: PAGE_FLY, row, on } => self.fly_event(g, menu, row, Some(on)),
             Event::Selected { page: PAGE_AXES, row } => {
@@ -1100,8 +1278,8 @@ impl MenuHandler for ToolsMenu {
                 if row < PAD_TARGETS.len() {
                     self.start_learn(g, LearnFor::Button(row));
                     Self::refresh(menu, self.build_buttons());
-                } else if row == PAD_TARGETS.len() {
-                    self.start_learn(g, LearnFor::CamFollowButton);
+                } else if let Some(&act) = MOD_ACTIONS.get(row - PAD_TARGETS.len()) {
+                    self.start_learn(g, LearnFor::ModAction(act));
                     Self::refresh(menu, self.build_buttons());
                 }
             }
@@ -1187,12 +1365,13 @@ impl MenuHandler for ToolsMenu {
         if self.learn.is_some() {
             self.learn_tick(g, menu, now);
         }
-        if matches!(page, Some(PAGE_FLY | PAGE_AXIS | PAGE_AXES | PAGE_BUTTONS)) && now >= self.hotas_due {
+        if matches!(page, Some(PAGE_FLY | PAGE_AXIS | PAGE_AXES | PAGE_BUTTONS | PAGE_SYSTEMS)) && now >= self.hotas_due {
             self.hotas_due = now + HOTAS_REFRESH_MS;
             let p = match page {
                 Some(PAGE_FLY) => self.build_fly(g),
                 Some(PAGE_AXIS) => self.build_axis(),
                 Some(PAGE_AXES) => self.build_axes(),
+                Some(PAGE_SYSTEMS) => self.build_systems(),
                 _ => self.build_buttons(),
             };
             Self::refresh(menu, p);
@@ -1241,7 +1420,12 @@ mod tests {
         }
         assert_eq!(short("Sea Sparrow", 12), "Sea Sparrow");
         assert_eq!(short("Saitek Pro Flight X-56", 12), "Saitek Pro\u{2026}");
-        for t in ["My Hangar", "Parking Spots", "Pick a Spot", "HOTAS Check", "HOTAS", "HOTAS Axes", "HOTAS Buttons", "Yaw (Rudder)", "Throttle", "Camera Orbit X", "Camera Orbit Y"] {
+        for t in [
+            "My Hangar", "Parking Spots", "Pick a Spot", "HOTAS Check", "HOTAS",
+            "HOTAS Axes", "HOTAS Buttons", "Yaw (Rudder)", "Throttle (Left)",
+            "Throttle Right", "Camera Orbit X", "Camera Orbit Y",
+            "Airbrake Axis", "Flaps Axis", "Flight Systems",
+        ] {
             assert!(title_px(t) <= TITLE_PX, "{t}");
         }
         for t in ["Aircraft Tools", "Ceiling & HUD"] {
