@@ -1008,7 +1008,8 @@ mod imp {
     }
 
     fn api() -> Option<&'static Api> {
-        // Only ever called from VIper's home thread.
+        // Loaded on VIper's home thread ([`available`] before the HOTAS flight reader starts); the
+        // reader thread only ever finds it loaded.
         if API_STATE.load(Ordering::Acquire) == 0 {
             match unsafe { load_api() } {
                 Some(a) => {
@@ -1463,6 +1464,28 @@ mod imp {
         .unwrap_or(0)
     }
 
+    /// Opens every HID game controller if none are open yet (no-op if already open, so calling
+    /// from the menu or timer never closes and reopens devices the reader thread is polling).
+    pub fn ensure_open() {
+        let Some(a) = api() else { return };
+        with(|slot| {
+            if slot.is_some() {
+                return;
+            }
+            let mut seen = Vec::new();
+            let mut list = Vec::new();
+            for p in unsafe { paths(a) } {
+                let mut info = Iface::default();
+                if let Some(o) = unsafe { open_one(a, &p, &mut info) } {
+                    list.push(o);
+                }
+                seen.push(info);
+            }
+            use_cell(&SCAN, |v| *v = seen);
+            *slot = Some(list);
+        });
+    }
+
     /// Whether the devices are open (reads keep their reports and the travel seen so far).
     pub fn is_open() -> bool {
         with(|slot| slot.is_some()).unwrap_or(false)
@@ -1472,10 +1495,7 @@ mod imp {
     /// first if nothing is open.
     pub fn poll() -> Vec<Device> {
         let Some(a) = api() else { return Vec::new() };
-        let opened = with(|slot| slot.is_some()).unwrap_or(true);
-        if !opened {
-            open();
-        }
+        ensure_open();
         with(|slot| {
             let Some(list) = slot.as_mut() else { return Vec::new() };
             for o in list.iter_mut() {
@@ -1497,14 +1517,37 @@ mod imp {
         .unwrap_or_default()
     }
 
-    /// The last state of the open devices, without reading (for the flight controls, later).
+    /// The last state of the open devices, without reading (for the menu's live rows).
     #[allow(dead_code)]
     pub fn snapshot() -> Vec<Device> {
-        with(|slot| slot.as_ref().map(|l| l.iter().map(|o| o.dev.clone()).collect()).unwrap_or_default()).unwrap_or_default()
+        for _ in 0..64 {
+            if let Some(v) = with(|slot| slot.as_ref().map(|l| l.iter().map(|o| o.dev.clone()).collect()).unwrap_or_default()) {
+                return v;
+            }
+            core::hint::spin_loop();
+        }
+        Vec::new()
     }
 
-    /// Closes every handle (HOTAS page closed, menu closed, mod unloading).
+    /// While set, [`close`] keeps the devices open: HOTAS flight reads them all the time, and the
+    /// X-56 tells its values only when a control moves, so a closed and reopened device would
+    /// read nothing until then.
+    static KEEP_OPEN: AtomicBool = AtomicBool::new(false);
+
+    pub fn set_keep_open(on: bool) {
+        KEEP_OPEN.store(on, Ordering::Release);
+    }
+
+    /// Closes every handle (HOTAS page closed, menu closed), unless HOTAS flight keeps them open.
     pub fn close() {
+        if KEEP_OPEN.load(Ordering::Acquire) {
+            return;
+        }
+        force_close();
+    }
+
+    /// Closes every handle (mod unloading).
+    pub fn force_close() {
         if API_STATE.load(Ordering::Acquire) != 1 {
             return;
         }
@@ -1528,6 +1571,7 @@ mod imp {
     pub fn open() -> usize {
         0
     }
+    pub fn ensure_open() {}
     pub fn is_open() -> bool {
         false
     }
@@ -1541,10 +1585,12 @@ mod imp {
         Vec::new()
     }
     pub fn close() {}
+    pub fn force_close() {}
+    pub fn set_keep_open(_: bool) {}
 }
 
 #[allow(unused_imports)]
-pub use imp::{available, close, is_open, open, poll, scan, snapshot};
+pub use imp::{available, close, ensure_open, force_close, is_open, open, poll, scan, set_keep_open, snapshot};
 
 #[cfg(test)]
 mod tests {

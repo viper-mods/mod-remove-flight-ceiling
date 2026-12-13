@@ -11,7 +11,8 @@ use core::cell::RefCell;
 use viper::menu::{Event, Input, Menu, MenuHandler, Page, Row};
 use viper::{Flow, Game, Result};
 
-use crate::{current_vehicle, flight, hangar, hid, hotas, with_target_vehicle, State};
+use crate::fly::{self, Func, FUNCS, PAD_TARGETS};
+use crate::{current_vehicle, flight, flyloop, hangar, hid, hotas, with_target_vehicle, State};
 
 const PAGE_MAIN: u32 = 0;
 const PAGE_FLIGHT: u32 = 1;
@@ -21,6 +22,37 @@ const PAGE_OWNED: u32 = 9;
 const PAGE_SPOTS: u32 = 10;
 const PAGE_SPOT: u32 = 11;
 const PAGE_HOTAS: u32 = 12;
+const PAGE_FLY: u32 = 13;
+const PAGE_AXES: u32 = 14;
+const PAGE_AXIS: u32 = 15;
+const PAGE_BUTTONS: u32 = 16;
+
+// HOTAS page.
+const ROW_FLY_ON: usize = 0;
+const ROW_FLY_STATUS: usize = 1;
+const ROW_FLY_AXES: usize = 2;
+const ROW_FLY_BUTTONS: usize = 3;
+const ROW_FLY_HELI_CENTRE: usize = 4;
+const ROW_FLY_CHECK: usize = 5;
+const ROW_FLY_RESET: usize = 6;
+
+// One axis.
+const ROW_AXIS_LEARN: usize = 0;
+const ROW_AXIS_INVERT: usize = 1;
+const ROW_AXIS_DEADZONE: usize = 2;
+const ROW_AXIS_CURVE: usize = 3;
+const ROW_AXIS_SENS: usize = 4;
+const ROW_AXIS_CLEAR: usize = 6;
+
+/// How long a Learn waits for a control to move or a button to be pressed.
+const LEARN_MS: u64 = 8_000;
+
+/// What a Learn binds.
+#[derive(Clone, Copy, PartialEq)]
+enum LearnFor {
+    Axis(Func),
+    Button(usize),
+}
 
 // Top page.
 const ROW_FLIGHT: usize = 0;
@@ -95,6 +127,9 @@ pub struct ToolsMenu {
     open_owned: u32,
     open_spot: u32,
     hotas_due: u64,
+    open_axis: Func,
+    /// A Learn in progress: what for, when it ends, the devices when it started.
+    learn: Option<(LearnFor, u64, Option<Vec<hid::Device>>)>,
 }
 
 impl ToolsMenu {
@@ -107,6 +142,8 @@ impl ToolsMenu {
             open_owned: 0,
             open_spot: 0,
             hotas_due: 0,
+            open_axis: Func::Roll,
+            learn: None,
         }
     }
 
@@ -122,8 +159,9 @@ impl ToolsMenu {
                     .description("No ~850m ceiling, no stalls, altitude readout, lift boost"),
                 Row::submenu("My Hangar")
                     .description("Own aircraft and park them on spots where they wait for you"),
-                Row::submenu("HOTAS Check")
-                    .description("Live readout of joysticks and throttles (X56 and others)"),
+                Row::submenu("HOTAS")
+                    .detail(if self.flyer_cfg().enabled { "on" } else { "off" })
+                    .description("Fly planes and helicopters with a joystick and throttle (X-56 and others)"),
             ],
         )
     }
@@ -608,6 +646,294 @@ impl ToolsMenu {
         }
     }
 
+    // --- HOTAS flight pages -------------------------------------------------------------------
+
+    fn flyer_cfg(&self) -> fly::Config {
+        self.state.borrow().flyer.borrow().cfg.clone()
+    }
+
+    /// Changes the HOTAS settings, saves them and hands them to the reader.
+    fn set_fly(&self, g: &Game<'_>, f: impl FnOnce(&mut fly::Config)) {
+        let st = self.state.borrow();
+        f(&mut st.flyer.borrow_mut().cfg);
+        st.save(g);
+    }
+
+    fn learning(&self, what: LearnFor) -> Option<u64> {
+        self.learn.as_ref().filter(|l| l.0 == what).map(|l| l.1)
+    }
+
+    fn build_fly(&self, g: &Game<'_>) -> Page {
+        let c = self.flyer_cfg();
+        let status = match (c.enabled, flyloop::craft()) {
+            (false, _) => String::from("off"),
+            (true, Some(fly::Craft::Plane)) => String::from("plane"),
+            (true, Some(fly::Craft::Heli)) => String::from("helicopter"),
+            (true, None) => String::from("not flying"),
+        };
+        let o = flyloop::last_outputs();
+        let pct = |v: Option<f32>| v.map(|v| format!("{:+.0}", v * 100.0)).unwrap_or_else(|| String::from("--"));
+        let yaw = match (o.yaw_left, o.yaw_right) {
+            (Some(l), Some(r)) => Some(r - l),
+            _ => None,
+        };
+        let thr = match (o.throttle_up, o.throttle_down) {
+            (Some(u), Some(d)) => Some(u - d),
+            _ => None,
+        };
+        let hooks: String = self.state.borrow().flyer.borrow().hooks_line().into();
+        let _ = g;
+        Page::new(
+            PAGE_FLY,
+            "HOTAS",
+            vec![
+                Row::toggle("Fly with HOTAS", c.enabled)
+                    .description("Stick, throttle and their buttons fly planes and helicopters (a pad still works too)"),
+                Row::action("Status").detail(status).description(format!(
+                    "Sent to the game: roll {} pitch {} yaw {} throttle {}{}",
+                    pct(o.roll),
+                    pct(o.pitch),
+                    pct(yaw),
+                    pct(thr),
+                    if hooks.is_empty() { String::new() } else { format!(" ({hooks})") }
+                )),
+                Row::submenu("Axes").description("Roll, pitch, yaw, throttle: axis, invert, deadzone, response, sensitivity"),
+                Row::submenu("Buttons").description("Which HOTAS button presses which controller button"),
+                Row::toggle("Heli: Centre Hovers", c.heli_centre).description(
+                    "On: throttle lever middle holds altitude, forward climbs, back descends. Off: lever is climb power",
+                ),
+                Row::submenu("HOTAS Check").description("Live readout of every axis and button, and Log Devices"),
+                Row::action("Reset to X-56 Defaults").description(
+                    "Stick X/Y roll and pitch, twist yaw, left throttle lever, trigger = RT, hat = D-pad",
+                ),
+            ],
+        )
+    }
+
+    fn build_axes(&self) -> Page {
+        let c = self.flyer_cfg();
+        let rows = FUNCS
+            .iter()
+            .map(|&f| {
+                let a = &c.axes[f as usize];
+                let detail = if self.learning(LearnFor::Axis(f)).is_some() {
+                    String::from("move it...")
+                } else {
+                    a.src.map(|s| s.label()).unwrap_or_else(|| String::from("none"))
+                };
+                Row::submenu(f.name()).detail(detail).description(format!(
+                    "{}, deadzone {}%, {}, sensitivity {}%",
+                    if a.invert { "inverted" } else { "normal" },
+                    a.deadzone,
+                    fly::CURVES[a.curve as usize].0,
+                    a.sens
+                ))
+            })
+            .collect();
+        Page::new(PAGE_AXES, "HOTAS Axes", rows)
+    }
+
+    fn build_axis(&self) -> Page {
+        let f = self.open_axis;
+        let c = self.flyer_cfg();
+        let a = c.axes[f as usize];
+        let now_in = {
+            let devs = hid::snapshot();
+            a.src.and_then(|s| fly::axis_value(&devs, s))
+        };
+        let out = match f {
+            Func::Throttle if flyloop::craft() == Some(fly::Craft::Heli) && c.heli_centre => {
+                now_in.map(|v| fly::shape_centred(v, &a))
+            }
+            Func::Throttle => now_in.map(|v| fly::shape_lever(v, &a)),
+            _ => now_in.map(|v| fly::shape_centred(v, &a)),
+        };
+        let pct = |v: Option<f32>| v.map(|v| format!("{:+.0}", v * 100.0)).unwrap_or_else(|| String::from("--"));
+        let learn = match self.learning(LearnFor::Axis(f)) {
+            Some(_) => String::from("move it now..."),
+            None => a.src.map(|s| s.label()).unwrap_or_else(|| String::from("none")),
+        };
+        Page::new(
+            PAGE_AXIS,
+            f.name(),
+            vec![
+                Row::action("Axis (Learn)").detail(learn).description(
+                    "Pick, then move the control you want for this all the way within 8 s",
+                ),
+                Row::toggle("Invert", a.invert).description(match f {
+                    Func::Throttle => "On: lever forward = full power (the X-56 needs this)",
+                    _ => "Reverses the direction",
+                }),
+                Row::action("Deadzone").detail(format!("{}%", a.deadzone)).description(match f {
+                    Func::Throttle => "Travel ignored at idle (helicopter: around the middle)",
+                    _ => "Travel ignored around the centre",
+                }),
+                Row::action("Response").detail(fly::CURVES[a.curve as usize].0).description(
+                    "Softer: finer control near the centre, still full at the end",
+                ),
+                Row::action("Sensitivity").detail(format!("{}%", a.sens)).description(
+                    "Scales what the game gets; above 100% full deflection comes before the end of the travel",
+                ),
+                Row::action("Live").detail(format!("{} -> {}", pct(now_in), pct(out))).description(
+                    "What the axis reads now and what the game gets (-- = no value yet: move it)",
+                ),
+                Row::action("Unbind").description("No axis for this; the game's own controls stay"),
+            ],
+        )
+    }
+
+    fn build_buttons(&self) -> Page {
+        let c = self.flyer_cfg();
+        let rows = PAD_TARGETS
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let detail = if self.learning(LearnFor::Button(i)).is_some() {
+                    String::from("press it...")
+                } else {
+                    c.buttons[i].map(|b| b.label()).unwrap_or_else(|| String::from("none"))
+                };
+                Row::action(t.name).detail(detail).description(format!(
+                    "{}. Pick, then press a HOTAS button or hat within 8 s (same again unbinds)",
+                    t.hint
+                ))
+            })
+            .collect();
+        Page::new(PAGE_BUTTONS, "HOTAS Buttons", rows)
+    }
+
+    fn fly_event(&mut self, g: &Game<'_>, menu: &mut Menu, row: usize, on: Option<bool>) {
+        match (row, on) {
+            (ROW_FLY_ON, Some(on)) => {
+                self.set_fly(g, |c| c.enabled = on);
+                let _ = g.notify(if on { "Fly with HOTAS: ON" } else { "Fly with HOTAS: OFF" });
+            }
+            (ROW_FLY_HELI_CENTRE, Some(on)) => self.set_fly(g, |c| c.heli_centre = on),
+            (ROW_FLY_AXES, None) => menu.push(self.build_axes()),
+            (ROW_FLY_BUTTONS, None) => menu.push(self.build_buttons()),
+            (ROW_FLY_CHECK, None) => {
+                hotas::log_devices();
+                menu.push(Page::new(PAGE_HOTAS, "HOTAS Check", Self::hotas_rows()));
+            }
+            (ROW_FLY_RESET, None) => {
+                self.set_fly(g, |c| {
+                    let enabled = c.enabled;
+                    *c = fly::Config::x56_default();
+                    c.enabled = enabled;
+                });
+                let _ = g.notify("HOTAS: X-56 defaults");
+                Self::refresh(menu, self.build_fly(g));
+            }
+            (ROW_FLY_STATUS, None) => {}
+            _ => {}
+        }
+    }
+
+    fn axis_event(&mut self, g: &Game<'_>, menu: &mut Menu, row: usize, on: Option<bool>) {
+        let f = self.open_axis as usize;
+        match (row, on) {
+            (ROW_AXIS_LEARN, None) => self.start_learn(g, LearnFor::Axis(self.open_axis)),
+            (ROW_AXIS_INVERT, Some(on)) => self.set_fly(g, |c| c.axes[f].invert = on),
+            (ROW_AXIS_DEADZONE, None) => self.set_fly(g, |c| {
+                let k = fly::DEADZONES.iter().position(|&d| d == c.axes[f].deadzone).map(|k| k + 1).unwrap_or(0);
+                c.axes[f].deadzone = fly::DEADZONES[k % fly::DEADZONES.len()];
+            }),
+            (ROW_AXIS_CURVE, None) => {
+                self.set_fly(g, |c| c.axes[f].curve = (c.axes[f].curve + 1) % fly::CURVES.len() as u8)
+            }
+            (ROW_AXIS_SENS, None) => self.set_fly(g, |c| {
+                let k = fly::SENSITIVITIES.iter().position(|&v| v == c.axes[f].sens).map(|k| k + 1).unwrap_or(0);
+                c.axes[f].sens = fly::SENSITIVITIES[k % fly::SENSITIVITIES.len()];
+            }),
+            (ROW_AXIS_CLEAR, None) => self.set_fly(g, |c| c.axes[f].src = None),
+            _ => {}
+        }
+        Self::refresh(menu, self.build_axis());
+    }
+
+    fn start_learn(&mut self, g: &Game<'_>, what: LearnFor) {
+        if !hid::available() {
+            let _ = g.notify("HID is not available on this PC");
+            return;
+        }
+        hid::set_keep_open(true);
+        hid::ensure_open();
+        let devs = hid::poll();
+        let start = (!devs.is_empty()).then_some(devs);
+        self.learn = Some((what, g.now_ms() + LEARN_MS, start));
+        let _ = g.help_text(
+            match what {
+                LearnFor::Axis(_) => "Move the HOTAS control you want, all the way",
+                LearnFor::Button(_) => "Press the HOTAS button or hat direction you want",
+            },
+            LEARN_MS as u32,
+        );
+    }
+
+    fn learn_tick(&mut self, g: &Game<'_>, menu: &mut Menu, now: u64) {
+        let Some((what, until, start)) = self.learn.take() else { return };
+        let devs = hid::poll();
+        let mut done = |me: &mut Self| {
+            let enabled = me.flyer_cfg().enabled;
+            if !enabled {
+                hid::set_keep_open(false);
+            }
+            let _ = g.clear_help_text();
+            let p = match menu.page().map(|p| p.id) {
+                Some(PAGE_AXIS) => me.build_axis(),
+                Some(PAGE_AXES) => me.build_axes(),
+                _ => me.build_buttons(),
+            };
+            Self::refresh(menu, p);
+        };
+        if devs.is_empty() {
+            // The reader thread had the devices this time.
+            if now < until {
+                self.learn = Some((what, until, start));
+            } else {
+                done(self);
+            }
+            return;
+        }
+        let Some(start) = start else {
+            self.learn = Some((what, until, Some(devs)));
+            return;
+        };
+        match what {
+            LearnFor::Axis(f) => {
+                if let Some(src) = fly::moved_axis(&start, &devs) {
+                    self.set_fly(g, |c| c.axes[f as usize].src = Some(src));
+                    let _ = g.notify(&format!("{}: {}", f.name(), src.label()));
+                    done(self);
+                    return;
+                }
+            }
+            LearnFor::Button(i) => {
+                if let Some(b) = fly::new_button(&start, &devs) {
+                    let mut msg = String::new();
+                    self.set_fly(g, |c| {
+                        if c.buttons[i] == Some(b) {
+                            c.buttons[i] = None;
+                            msg = format!("{}: unbound", PAD_TARGETS[i].name);
+                        } else {
+                            c.buttons[i] = Some(b);
+                            msg = format!("{} = {}", PAD_TARGETS[i].name, b.label());
+                        }
+                    });
+                    let _ = g.notify(&msg);
+                    done(self);
+                    return;
+                }
+            }
+        }
+        if now < until {
+            self.learn = Some((what, until, Some(start)));
+        } else {
+            let _ = g.notify("Nothing moved: try again");
+            done(self);
+        }
+    }
+
     /// Changes a setting and saves.
     fn set(&self, g: &Game<'_>, f: impl FnOnce(&mut State)) {
         let mut st = self.state.borrow_mut();
@@ -688,8 +1014,23 @@ impl MenuHandler for ToolsMenu {
                 page: PAGE_MAIN,
                 row: ROW_HOTAS,
             } => {
-                hotas::log_devices();
-                menu.push(Page::new(PAGE_HOTAS, "HOTAS Check", Self::hotas_rows()));
+                menu.push(self.build_fly(g));
+            }
+            Event::Selected { page: PAGE_FLY, row } => self.fly_event(g, menu, row, None),
+            Event::Toggled { page: PAGE_FLY, row, on } => self.fly_event(g, menu, row, Some(on)),
+            Event::Selected { page: PAGE_AXES, row } => {
+                if let Some(&f) = FUNCS.get(row) {
+                    self.open_axis = f;
+                    menu.push(self.build_axis());
+                }
+            }
+            Event::Selected { page: PAGE_AXIS, row } => self.axis_event(g, menu, row, None),
+            Event::Toggled { page: PAGE_AXIS, row, on } => self.axis_event(g, menu, row, Some(on)),
+            Event::Selected { page: PAGE_BUTTONS, row } => {
+                if row < PAD_TARGETS.len() {
+                    self.start_learn(g, LearnFor::Button(row));
+                    Self::refresh(menu, self.build_buttons());
+                }
             }
             Event::Selected { page: PAGE_HANGAR, row } => self.hangar_event(g, menu, row, None),
             Event::Toggled { page: PAGE_HANGAR, row, on } => {
@@ -718,9 +1059,7 @@ impl MenuHandler for ToolsMenu {
                 // Timed by the clock, not by timer runs (those come at the game's irregular rate).
                 let mut shown = u64::MAX;
                 g.every(LOG_POLL_MS, move |g| {
-                    if !hid::is_open() {
-                        hid::open();
-                    }
+                    hid::ensure_open();
                     hid::poll();
                     let now = g.now_ms();
                     if now < until {
@@ -756,6 +1095,12 @@ impl MenuHandler for ToolsMenu {
     }
 
     fn closed(&mut self, g: &Game<'_>) {
+        if self.learn.take().is_some() {
+            let _ = g.clear_help_text();
+            if !self.flyer_cfg().enabled {
+                hid::set_keep_open(false);
+            }
+        }
         if recording_left_ms(g.now_ms()).is_none() {
             hid::close();
         }
@@ -763,7 +1108,22 @@ impl MenuHandler for ToolsMenu {
 
     fn tick(&mut self, g: &Game<'_>, menu: &mut Menu) {
         let now = g.now_ms();
-        if menu.page().map(|p| p.id) != Some(PAGE_HOTAS) {
+        let page = menu.page().map(|p| p.id);
+        if self.learn.is_some() {
+            self.learn_tick(g, menu, now);
+        }
+        if matches!(page, Some(PAGE_FLY | PAGE_AXIS | PAGE_AXES | PAGE_BUTTONS)) && now >= self.hotas_due {
+            self.hotas_due = now + HOTAS_REFRESH_MS;
+            let p = match page {
+                Some(PAGE_FLY) => self.build_fly(g),
+                Some(PAGE_AXIS) => self.build_axis(),
+                Some(PAGE_AXES) => self.build_axes(),
+                _ => self.build_buttons(),
+            };
+            Self::refresh(menu, p);
+            return;
+        }
+        if page != Some(PAGE_HOTAS) {
             // Left the HOTAS page: release the HID devices (no-op when none are open), unless Log
             // Devices is still recording.
             if recording_left_ms(now).is_none() {
@@ -806,7 +1166,7 @@ mod tests {
         }
         assert_eq!(short("Sea Sparrow", 12), "Sea Sparrow");
         assert_eq!(short("Saitek Pro Flight X-56", 12), "Saitek Pro\u{2026}");
-        for t in ["My Hangar", "Parking Spots", "Pick a Spot", "HOTAS Check"] {
+        for t in ["My Hangar", "Parking Spots", "Pick a Spot", "HOTAS Check", "HOTAS", "HOTAS Axes", "HOTAS Buttons", "Yaw (Rudder)", "Throttle"] {
             assert!(title_px(t) <= TITLE_PX, "{t}");
         }
         for t in ["Aircraft Tools", "Ceiling & HUD"] {

@@ -21,9 +21,12 @@
 extern crate alloc;
 
 mod flight;
+mod fly;
+mod flyloop;
 mod hangar;
 mod hid;
 mod hotas;
+mod inject;
 mod menu;
 mod presses;
 
@@ -66,6 +69,8 @@ pub(crate) struct State {
     hud_shown: bool,
     // My Hangar
     hangar: hangar::Hangar,
+    // HOTAS Flight (its own cell: the flight timer borrows it on its own)
+    pub(crate) flyer: Rc<RefCell<flyloop::Flyer>>,
 }
 
 impl State {
@@ -83,6 +88,7 @@ impl State {
             hud_ticks: 0,
             hud_shown: false,
             hangar: hangar::Hangar::new(),
+            flyer: Rc::new(RefCell::new(flyloop::Flyer::new(fly::Config::x56_default()))),
         }
     }
 
@@ -95,6 +101,7 @@ impl State {
         self.silence_stall = s.get_bool(K_SILENCE_STALL).unwrap_or(true);
         self.climb_boost = ClimbBoost::from_i64(s.get_i64(K_BOOST).unwrap_or(0));
         self.hangar.load(g);
+        self.flyer.borrow_mut().cfg = fly::Config::load(|k| s.get(k));
     }
 
     fn save(&self, g: &Game<'_>) {
@@ -108,6 +115,12 @@ impl State {
         let _ = s.set(hangar::K_ENABLED, self.hangar.enabled);
         let _ = s.set(hangar::K_BLIPS, self.hangar.blips_on);
         let _ = s.set(hangar::K_AUTO_GET_IN, self.hangar.auto_get_in);
+        let cfg = self.flyer.borrow().cfg.clone();
+        for (k, v) in cfg.entries() {
+            let _ = s.set(&k, v);
+        }
+        flyloop::publish_config(&cfg);
+        flyloop::apply_enabled(&cfg);
     }
 }
 
@@ -203,6 +216,8 @@ fn register(m: &mut Mod) {
         flight::sync_tasks(g, &s_start);
         hangar::refresh_blips(g, &s_start);
         hangar::sync_task(g, &s_start);
+        let flyer = Rc::clone(&s_start.borrow().flyer);
+        flyloop::start(g, flyer);
         viper::log!("aircraft-tools v{} ready", env!("CARGO_PKG_VERSION"));
         Ok(())
     });
@@ -220,7 +235,7 @@ fn register(m: &mut Mod) {
             g.cancel(id);
         }
         flight::restore_stall_warning(g);
-        hid::close();
+        flyloop::shutdown();
         Ok(())
     });
 

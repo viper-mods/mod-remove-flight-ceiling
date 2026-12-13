@@ -7,9 +7,11 @@ Everything for flying in one menu (F10, rebindable):
   MSL / AGL / vertical-speed readout.
 - **My Hangar**: register aircraft as yours and save parking spots (airstrips, the airport,
   helipads). Each owned aircraft waits on its spot across restarts.
-- **HOTAS Check**: a live readout of joysticks and throttles (X56 and other HID game
-  controllers), through Windows' joystick API or straight from HID when that API reads nothing.
-  Read-only for now.
+- **HOTAS**: fly planes and helicopters with a joystick and throttle (Saitek/Logitech X-56 Rhino
+  defaults out of the box plus any HID flight stick/throttle): bind roll, pitch, yaw,
+  throttle/collective and controller buttons (landing gear, weapons, flares/countermeasures, camera)
+  per device with invert, deadzone, response curve and sensitivity, plus **HOTAS Check** (live
+  readout and Log Devices). Opt-in (off by default).
 
 Each section has its own on/off switch. The store id is still `remove-flight-ceiling`, so earlier
 installs upgrade in place.

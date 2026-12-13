@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.5.0
+
+- **New: HOTAS Flight (opt-in, off by default).** Fly planes and helicopters with a joystick and
+  throttle through the game's own flight control actions and pad inputs (the aircraft flies with the
+  game's physics, and a regular controller still works alongside it).
+  - **Saitek / Mad Catz / Logitech X-56 Rhino defaults** (`0738:2221` stick, `0738:a221` throttle):
+    stick X/Y for roll and pitch, twist (Rz) for yaw/rudder, left throttle lever (inverted) for
+    plane throttle and helicopter collective, trigger = RT, hat = D-pad.
+  - **General HID HOTAS support & binding menu (`HOTAS > Axes` / `Buttons`)**: pick any flight
+    axis or pad button (landing gear, weapons, flares/countermeasures, camera, etc.) and move/press
+    the control within 8 seconds to bind it; bindings save per device (`vid:pid`) in the mod's
+    store.
+  - **Per-axis tuning**: invert, deadzone (0-20%), response curve (Linear / Soft / Softer /
+    Softest), and sensitivity (50-200%), with a live input -> output readout.
+  - **Helicopter collective mode (`Heli: Centre Hovers`)**: on by default so the lever's middle
+    holds altitude, forward climbs and back descends; switch off for plane-style 0-100% power.
+  - **Opt-in by default**: turn on **HOTAS > Fly with HOTAS** to open HID devices and enable flight
+    input hooks; players without a flight stick are unaffected. **HOTAS Check** (live readout and
+    20 s Log Devices) remains under **HOTAS > HOTAS Check**.
+
 ## v0.4.9
 
 - **Fixed: double presses in mod menus.** With several mods installed, one tap of an arrow key,
