@@ -108,11 +108,13 @@ pub enum ModAction {
     HeliGov = 13,
     HeliTailCut = 14,
     EngineMaster = 15,
+    TaxiReverse = 16,
 }
 
-pub const MOD_ACTIONS: [ModAction; 16] = [
+pub const MOD_ACTIONS: [ModAction; 17] = [
     ModAction::CamFollow,
     ModAction::EngineMaster,
+    ModAction::TaxiReverse,
     ModAction::Afterburner,
     ModAction::Airbrake,
     ModAction::FlapsDown,
@@ -148,6 +150,7 @@ impl ModAction {
             ModAction::HeliGov => "Heli Rotor Governor",
             ModAction::HeliTailCut => "Cut Tail Rotor",
             ModAction::EngineMaster => "Engine Master Switch",
+            ModAction::TaxiReverse => "Plane Taxi Reverse Gear",
         }
     }
     pub fn key(self) -> &'static str {
@@ -168,6 +171,7 @@ impl ModAction {
             ModAction::HeliGov => "heli_gov",
             ModAction::HeliTailCut => "heli_tail_cut",
             ModAction::EngineMaster => "engine_master",
+            ModAction::TaxiReverse => "taxi_reverse",
         }
     }
     pub fn hint(self) -> &'static str {
@@ -188,10 +192,11 @@ impl ModAction {
             ModAction::HeliGov => "Toggles helicopter Rotor Governor (Auto vs Manual Rotor RPM)",
             ModAction::HeliTailCut => "Cuts/restores helicopter tail rotor for spinout/autorotation practice",
             ModAction::EngineMaster => "Turns helicopter/plane engines ON or OFF (pairs with Manual Cold Start)",
+            ModAction::TaxiReverse => "Toggles plane ground Taxi Reverse Gear for backing up on the runway",
         }
     }
-    pub fn bit(self) -> u16 {
-        1u16 << (self as usize)
+    pub fn bit(self) -> u32 {
+        1u32 << (self as usize)
     }
 }
 
@@ -364,7 +369,7 @@ pub struct Config {
     /// The HOTAS button on each [`PAD_TARGETS`] entry.
     pub buttons: [Option<BtnSrc>; 16],
     /// The HOTAS button on each [`MOD_ACTIONS`] entry.
-    pub mod_buttons: [Option<BtnSrc>; 16],
+    pub mod_buttons: [Option<BtnSrc>; 17],
     /// Helicopter throttle: the lever's middle holds altitude (on) or the lever is 0..100% climb
     /// power like a plane's (off).
     pub heli_centre: bool,
@@ -425,7 +430,7 @@ pub const K_TEST: &str = "hotas.test";
 /// Afterburner Wet boost steps the in-game menu cycles through (percent).
 pub const AB_BOOST_STEPS: [u8; 5] = [120, 135, 145, 155, 165];
 /// Mach cone speed steps the in-game menu cycles through (m/s).
-pub const MACH_SPEED_STEPS: [u16; 7] = [80, 95, 110, 130, 160, 220, 300];
+pub const MACH_SPEED_STEPS: [u16; 8] = [65, 75, 80, 90, 105, 130, 180, 260];
 /// Over-G threshold steps in tenths of G (6.0G .. 14.0G).
 pub const OVERG_LIMIT_STEPS: [u8; 6] = [60, 75, 90, 105, 120, 140];
 /// Over-G sustained duration steps in tenths of a second (0.5s .. 5.0s).
@@ -481,7 +486,7 @@ impl Config {
                 axis(None, false, 4, 0),
             ],
             buttons,
-            mod_buttons: [None; 16],
+            mod_buttons: [None; 17],
             heli_centre: true,
             throttle_combined: true,
             cam_follow: true,
@@ -489,7 +494,7 @@ impl Config {
             sys_ab_hold: false,
             sys_ab_boost: 145,
             sys_mach_cone: true,
-            sys_mach_speed: 95,
+            sys_mach_speed: 80,
             sys_airbrake_hold: false,
             sys_rev_hold: false,
             sys_glim_hold: true,
@@ -519,7 +524,7 @@ impl Config {
         if let Some(v) = b(K_SYS_AB_HOLD) { c.sys_ab_hold = v; }
         if let Some(v) = n(K_SYS_AB_BOOST) { c.sys_ab_boost = v.clamp(115, 165); }
         if let Some(v) = b(K_SYS_MACH_CONE) { c.sys_mach_cone = v; }
-        if let Some(v) = n16(K_SYS_MACH_SPEED) { c.sys_mach_speed = v.clamp(65, 340); }
+        if let Some(v) = n16(K_SYS_MACH_SPEED) { c.sys_mach_speed = v.clamp(55, 340); }
         if let Some(v) = b(K_SYS_AIRBRAKE_HOLD) { c.sys_airbrake_hold = v; }
         if let Some(v) = b(K_SYS_REV_HOLD) { c.sys_rev_hold = v; }
         if let Some(v) = b(K_SYS_GLIM_HOLD) { c.sys_glim_hold = v; }
@@ -608,7 +613,7 @@ impl Config {
         if let Some(v) = b("sys_ab_hold") { self.sys_ab_hold = v; }
         if let Some(v) = n("sys_ab_boost") { self.sys_ab_boost = v.clamp(115, 165); }
         if let Some(v) = b("sys_mach_cone") { self.sys_mach_cone = v; }
-        if let Some(v) = n16("sys_mach_speed") { self.sys_mach_speed = v.clamp(65, 340); }
+        if let Some(v) = n16("sys_mach_speed") { self.sys_mach_speed = v.clamp(55, 340); }
         if let Some(v) = b("sys_airbrake_hold") { self.sys_airbrake_hold = v; }
         if let Some(v) = b("sys_rev_hold") { self.sys_rev_hold = v; }
         if let Some(v) = b("sys_glim_hold") { self.sys_glim_hold = v; }
@@ -729,7 +734,7 @@ pub struct Outputs {
     /// Pad buttons to press (bit = pad index, as [`PadTarget::index`]).
     pub pad: u32,
     /// Mod-action HOTAS buttons currently held (bit = [`ModAction`] discriminant).
-    pub mod_actions: u16,
+    pub mod_actions: u32,
 }
 
 impl Outputs {

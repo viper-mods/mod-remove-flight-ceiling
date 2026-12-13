@@ -610,7 +610,7 @@
 
   <!-- Quick toolbar: Expand / Collapse all sections -->
   <div class="toolbar">
-    <span class="badge live">Aircraft Tools v0.6.1 &middot; Click any section header to fold</span>
+    <span class="badge live">Aircraft Tools v0.6.2 &middot; Click any section header to fold</span>
     <div class="toolbar-btns">
       <button type="button" id="expandAllBtn" class="btn">Expand All</button>
       <button type="button" id="collapseAllBtn" class="btn">Collapse All</button>
@@ -694,7 +694,7 @@
   <details class="fold" open>
     <summary>
       <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">Flight Systems (Afterburner, Mach Cone, Airbrake, Flaps &amp; Reversers)</span></span>
-      <span class="fold-right"><span class="badge live">v0.6.1 &middot; Engine-level</span></span>
+      <span class="fold-right"><span class="badge live">v0.6.2 &middot; Engine-level</span></span>
     </summary>
     <div class="toggle-list">
       <div class="toggle-row">
@@ -741,11 +741,11 @@
       <div class="slider-row">
         <div class="toggle-copy">
           <strong>Mach Cone Threshold Speed</strong>
-          <span>Transonic band centre in m/s (default 95 m/s tuned for GTA VI jet speeds; raise up to 340 m/s for real Mach 1)</span>
+          <span>Transonic band centre in m/s (default 80 m/s tuned for GTA VI jet speeds; raise up to 340 m/s for real Mach 1)</span>
         </div>
         <div class="slider-ctrl">
-          <input id="sys_mach_speed" type="range" min="65" max="340" step="5" value="95" />
-          <span id="sys_mach_speed_val" class="slider-val">95 m/s</span>
+          <input id="sys_mach_speed" type="range" min="55" max="340" step="5" value="80" />
+          <span id="sys_mach_speed_val" class="slider-val">80 m/s</span>
         </div>
       </div>
       <div class="divider"></div>
@@ -776,7 +776,7 @@
   <details class="fold" open>
     <summary>
       <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">G-Limiter, Over-G, Countermeasures, Helicopter, Cold Start &amp; Haptics</span></span>
-      <span class="fold-right"><span class="badge live">v0.6.1 &middot; Phase 2</span></span>
+      <span class="fold-right"><span class="badge live">v0.6.2 &middot; Combat &amp; Heli</span></span>
     </summary>
     <div class="toggle-list">
       <div class="toggle-row">
@@ -944,8 +944,8 @@
       </div>
       <div class="toggle-row">
         <div class="toggle-copy">
-          <strong>Altitude HUD Readout</strong>
-          <span>Show live MSL, AGL, vertical speed (V/S), and speed on screen</span>
+          <strong>Instrument Panel HUD</strong>
+          <span>Real-time Scaleform cockpit panel: Airspeed (KT &amp; m/s), Mach, G-Load, Altitude, V/S, live per-engine RPM bars &amp; system badges</span>
         </div>
         <label class="switch">
           <input id="hud_enabled" type="checkbox" checked />
@@ -954,8 +954,19 @@
       </div>
       <div class="toggle-row">
         <div class="toggle-copy">
+          <strong>Instrument Panel Position</strong>
+          <span>Choose which corner of the screen hosts the live Instrument Panel HUD</span>
+        </div>
+        <select id="hud_pos" style="width: 148px;">
+          <option value="0">Bottom-Right</option>
+          <option value="1">Top-Right</option>
+          <option value="2">Bottom-Left</option>
+        </select>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
           <strong>HUD Only in Vehicle</strong>
-          <span>Hide the altitude readout while on foot</span>
+          <span>Hide the Instrument Panel HUD while on foot</span>
         </div>
         <label class="switch">
           <input id="hud_vehicle_only" type="checkbox" checked />
@@ -1036,6 +1047,7 @@
     { key: "x", name: "X / Square", hint: "Change camera view / yaw left", def: "" },
     { key: "cam_follow", name: "Mod Toggle", hint: "Toggle Follow Camera", def: "" },
     { key: "engine_master", name: "Flight Sys", hint: "Engine Master Switch (Heli/Plane On/Off & Cold Start)", def: "" },
+    { key: "taxi_reverse", name: "Flight Sys", hint: "Plane Taxi Reverse Gear (Runway Pushback Toggle)", def: "" },
     { key: "afterburner", name: "Flight Sys", hint: "Afterburner Switch (Dry MIL / Wet AB)", def: "" },
     { key: "airbrake", name: "Flight Sys", hint: "Airbrake (Deploy / Retract)", def: "" },
     { key: "flaps_down", name: "Flight Sys", hint: "Flaps Down (+1 stage: 0/33/66/100%)", def: "" },
@@ -1263,7 +1275,7 @@
       sys_ab_hold: false,
       sys_ab_boost: 145,
       sys_mach_cone: true,
-      sys_mach_speed: 95,
+      sys_mach_speed: 80,
       sys_airbrake_hold: false,
       sys_rev_hold: false,
       sys_glim_hold: true,
@@ -1280,6 +1292,7 @@
       flight_enabled: true,
       ceiling_removed: true,
       hud_enabled: true,
+      hud_pos: 0,
       hud_vehicle_only: true,
       silence_stall: true,
       axes,
@@ -1907,6 +1920,7 @@
     $("flight_enabled").checked = state.flight_enabled;
     $("ceiling_removed").checked = state.ceiling_removed;
     $("hud_enabled").checked = state.hud_enabled;
+    $("hud_pos").value = String(state.hud_pos);
     $("hud_vehicle_only").checked = state.hud_vehicle_only;
     $("silence_stall").checked = state.silence_stall;
   }
@@ -1929,7 +1943,7 @@
     next.sys_ab_hold = parseBool(mod.sys_ab_hold, false);
     next.sys_ab_boost = parseIntClamped(mod.sys_ab_boost, 145, 115, 165);
     next.sys_mach_cone = parseBool(mod.sys_mach_cone, true);
-    next.sys_mach_speed = parseIntClamped(mod.sys_mach_speed, 95, 65, 340);
+    next.sys_mach_speed = parseIntClamped(mod.sys_mach_speed, 80, 55, 340);
     next.sys_airbrake_hold = parseBool(mod.sys_airbrake_hold, false);
     next.sys_rev_hold = parseBool(mod.sys_rev_hold, false);
     next.sys_glim_hold = parseBool(mod.sys_glim_hold, true);
@@ -1946,6 +1960,7 @@
     next.flight_enabled = parseBool(mod.flight_enabled, true);
     next.ceiling_removed = parseBool(mod.ceiling_removed, true);
     next.hud_enabled = parseBool(mod.hud_enabled, true);
+    next.hud_pos = parseIntClamped(mod.hud_pos, 0, 0, 2);
     next.hud_vehicle_only = parseBool(mod.hud_vehicle_only, true);
     next.silence_stall = parseBool(mod.silence_stall, true);
 
@@ -1987,7 +2002,7 @@
       sys_ab_hold: $("sys_ab_hold").checked,
       sys_ab_boost: parseIntClamped($("sys_ab_boost").value, 145, 115, 165),
       sys_mach_cone: $("sys_mach_cone").checked,
-      sys_mach_speed: parseIntClamped($("sys_mach_speed").value, 95, 65, 340),
+      sys_mach_speed: parseIntClamped($("sys_mach_speed").value, 80, 55, 340),
       sys_airbrake_hold: $("sys_airbrake_hold").checked,
       sys_rev_hold: $("sys_rev_hold").checked,
       sys_glim_hold: $("sys_glim_hold").checked,
@@ -2004,6 +2019,7 @@
       flight_enabled: $("flight_enabled").checked,
       ceiling_removed: $("ceiling_removed").checked,
       hud_enabled: $("hud_enabled").checked,
+      hud_pos: parseIntClamped($("hud_pos").value, 0, 0, 2),
       hud_vehicle_only: $("hud_vehicle_only").checked,
       silence_stall: $("silence_stall").checked,
     };
@@ -2040,8 +2056,11 @@
     $("sys_ab_boost_val").textContent = `${state.sys_ab_boost}%`;
   });
   $("sys_mach_speed").addEventListener("input", () => {
-    state.sys_mach_speed = parseIntClamped($("sys_mach_speed").value, 95, 65, 340);
+    state.sys_mach_speed = parseIntClamped($("sys_mach_speed").value, 80, 55, 340);
     $("sys_mach_speed_val").textContent = `${state.sys_mach_speed} m/s`;
+  });
+  $("hud_pos").addEventListener("change", () => {
+    state.hud_pos = parseIntClamped($("hud_pos").value, 0, 0, 2);
   });
   $("sys_overg_limit").addEventListener("input", () => {
     state.sys_overg_limit = parseIntClamped($("sys_overg_limit").value, 90, 60, 140);

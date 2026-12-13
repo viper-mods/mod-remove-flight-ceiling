@@ -1,7 +1,7 @@
 [package]
 name = "viper-remove-flight-ceiling"
-description = "Aircraft Tools: root flight ceiling removal, Flight Systems (afterburner, Mach cone, airbrake, flaps, G-limiter, Over-G breakup, flares/chaff, heli rotor RPM & cold start, DualSense haptics), hangar, and HOTAS."
-version = "0.6.1"
+description = "Aircraft Tools: live Scaleform Instrument Panel HUD, root flight ceiling removal, 3D animated flaps & airbrake, Flight Systems (afterburner, Mach cone, split throttle, engine shutoffs, reverse/taxi reverse, G-limiter, Over-G breakup, flares/chaff, heli rotor RPM & cold start, DualSense haptics), hangar, and HOTAS."
+version = "0.6.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
@@ -18,6 +18,7 @@ test-hook = []
 
 [dependencies]
 viper = { git = "https://github.com/viper-community/viper", rev = "084941115bf3ecf094859086ca571f92e527bb08" }
+viper-rt = { git = "https://github.com/viper-community/viper", rev = "084941115bf3ecf094859086ca571f92e527bb08" }
 
 [profile.dev]
 panic = "abort"

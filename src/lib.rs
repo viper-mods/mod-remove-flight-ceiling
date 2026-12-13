@@ -26,6 +26,7 @@ mod flyloop;
 mod hangar;
 mod hid;
 mod hotas;
+mod hud_panel;
 mod inject;
 mod menu;
 mod presses;
@@ -46,6 +47,7 @@ viper::register!(register);
 const K_FLIGHT_ENABLED: &str = "aircraft_tools.flight_enabled";
 const K_CEILING: &str = "flight_ceiling.enabled";
 const K_HUD: &str = "flight_ceiling.hud";
+const K_HUD_POS: &str = "flight_ceiling.hud_pos";
 const K_HUD_VEH_ONLY: &str = "flight_ceiling.hud_veh_only";
 const K_SILENCE_STALL: &str = "flight_ceiling.silence_stall";
 const K_BOOST: &str = "flight_ceiling.boost";
@@ -64,6 +66,7 @@ struct LauncherSettings {
     flight_enabled: Option<bool>,
     ceiling_removed: Option<bool>,
     hud_enabled: Option<bool>,
+    hud_pos: Option<i64>,
     hud_vehicle_only: Option<bool>,
     silence_stall: Option<bool>,
     hotas_entries: Vec<(String, String)>,
@@ -75,6 +78,7 @@ impl LauncherSettings {
         let flight_enabled = m.setting_bool("flight_enabled");
         let ceiling_removed = m.setting_bool("ceiling_removed");
         let hud_enabled = m.setting_bool("hud_enabled");
+        let hud_pos = m.setting("hud_pos").and_then(|v| v.trim().parse::<i64>().ok());
         let hud_vehicle_only = m.setting_bool("hud_vehicle_only");
         let silence_stall = m.setting_bool("silence_stall");
         let mut hotas_entries = Vec::new();
@@ -88,6 +92,7 @@ impl LauncherSettings {
             flight_enabled,
             ceiling_removed,
             hud_enabled,
+            hud_pos,
             hud_vehicle_only,
             silence_stall,
             hotas_entries,
@@ -99,6 +104,7 @@ impl LauncherSettings {
             || self.flight_enabled.is_some()
             || self.ceiling_removed.is_some()
             || self.hud_enabled.is_some()
+            || self.hud_pos.is_some()
             || self.hud_vehicle_only.is_some()
             || self.silence_stall.is_some()
             || !self.hotas_entries.is_empty()
@@ -117,13 +123,13 @@ pub(crate) struct State {
     flight_enabled: bool,
     ceiling_removed: bool,
     hud_enabled: bool,
+    hud_pos: hud_panel::HudPos,
     hud_vehicle_only: bool,
     silence_stall: bool,
     climb_boost: ClimbBoost,
     physics_task: Option<TaskId>,
     hud_task: Option<TaskId>,
     last_hud_text: String,
-    hud_ticks: u32,
     hud_shown: bool,
     // My Hangar
     hangar: hangar::Hangar,
@@ -137,13 +143,13 @@ impl State {
             flight_enabled: true,
             ceiling_removed: true,
             hud_enabled: true,
+            hud_pos: hud_panel::HudPos::BottomRight,
             hud_vehicle_only: true,
             silence_stall: true,
             climb_boost: ClimbBoost::Normal,
             physics_task: None,
             hud_task: None,
             last_hud_text: String::new(),
-            hud_ticks: 0,
             hud_shown: false,
             hangar: hangar::Hangar::new(),
             flyer: Rc::new(RefCell::new(flyloop::Flyer::new(fly::Config::x56_default()))),
@@ -155,6 +161,7 @@ impl State {
         self.flight_enabled = s.get_bool(K_FLIGHT_ENABLED).unwrap_or(true);
         self.ceiling_removed = s.get_bool(K_CEILING).unwrap_or(true);
         self.hud_enabled = s.get_bool(K_HUD).unwrap_or(true);
+        self.hud_pos = hud_panel::HudPos::from_i64(s.get_i64(K_HUD_POS).unwrap_or(0));
         self.hud_vehicle_only = s.get_bool(K_HUD_VEH_ONLY).unwrap_or(true);
         self.silence_stall = s.get_bool(K_SILENCE_STALL).unwrap_or(true);
         self.climb_boost = ClimbBoost::from_i64(s.get_i64(K_BOOST).unwrap_or(0));
@@ -177,6 +184,9 @@ impl State {
             }
             if let Some(v) = launcher.hud_enabled {
                 self.hud_enabled = v;
+            }
+            if let Some(v) = launcher.hud_pos {
+                self.hud_pos = hud_panel::HudPos::from_i64(v);
             }
             if let Some(v) = launcher.hud_vehicle_only {
                 self.hud_vehicle_only = v;
@@ -205,6 +215,7 @@ impl State {
         let _ = s.set(K_FLIGHT_ENABLED, self.flight_enabled);
         let _ = s.set(K_CEILING, self.ceiling_removed);
         let _ = s.set(K_HUD, self.hud_enabled);
+        let _ = s.set(K_HUD_POS, self.hud_pos as i64);
         let _ = s.set(K_HUD_VEH_ONLY, self.hud_vehicle_only);
         let _ = s.set(K_SILENCE_STALL, self.silence_stall);
         let _ = s.set(K_BOOST, self.climb_boost as i64);
@@ -337,6 +348,7 @@ fn register(m: &mut Mod) {
             g.cancel(id);
         }
         flight::restore_stall_warning(g);
+        hud_panel::shutdown();
         flyloop::shutdown();
         systems::shutdown();
         Ok(())

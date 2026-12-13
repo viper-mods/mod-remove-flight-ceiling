@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.6.2
+
+- **New: Live Always-On Scaleform Aircraft Instrument Panel HUD (`movie/aircraft_hud.gfx`).**
+  - Replaces the periodic help-box Altitude HUD with a real-time 60 FPS GPU-safe Scaleform cockpit instrument panel (toggleable & positionable: Bottom-Right / Top-Right / Bottom-Left via `F10 > Ceiling & HUD` or the Launcher UI).
+  - Continuously displays live **Airspeed (KT & m/s)**, **Mach** progress bar with M1.00 marker, **G-Load** (with live amber/red Over-G flash), **Altitude MSL / AGL**, **Vertical Speed**, live **Per-Engine RPM % bars (`E1..E4`)** read straight from `Comp18->engines[i]` (`OFF` / normal / Wet AB / `REV`), **Airbrake %** & **Flaps %** bars, and active Flight Systems status pills (`AB:MIL/ARM/WET`, `REV THR`, `TAXI REV`, `GLIM`, `ENG OFF`, `RWR!`, `TAIL OUT`, `UNLIM/700m`).
+- **Fixed: Real 3D Visual Animation for Airbrakes & Flaps on Fixed-Wing Planes (`Lazer`, `jet2`, etc.).**
+  - Hooks GTA VI's real surface deflection pass (`PlaneAero_UpdateControlSurfaceDeflections`, `RVA 0x002C_A680`) to drive both aerodynamic and visual deflection angles (`[wing + 0x30]`) for native flap (`ch 6`) and airbrake (`ch 7`) channels plus symmetric wing flaperon droop / spoiler deflection and `airbrake_l/r` bone angles — verified live on both `Lazer` and `jet2`.
+  - Fixed stationary `0%` analog flap rotary dials swallowing `Flaps Down`/`Flaps Up` button presses (axis now only takes over once moved past 3%).
+- **Improved: Mach Shock Vapor Cone Visibility & Default Threshold (`80 m/s`).**
+  - Tuned default transonic Mach threshold from `95 m/s` down to `80 m/s` (slider range `55–340 m/s`) so jets like the `Lazer` cleanly cross Mach 1.00 under Wet AB (`80–120 m/s`), widened the active condensation band (`0.88–1.18 M`), enlarged native condensation scale within `maxScale = 50.0`, and paired it with a translucent vapor ring burst (`PlaneVfx_ApplyCondensationCmd` + `Audio_TriggerPlaneCondensation`).
+- **Fixed & New: Multi-Engine Airliner (`jet2`) Engine Shutoffs, Split Throttle, Zero-Creep Reverse Thrust & Plane Taxi Reverse Gear.**
+  - **Instant Engine 1–4 Shutoff & Restart at Idle:** shutting off or restarting an individual engine now spools RPM down/up immediately without touching the throttle, and asymmetric engine shutoffs / split throttle now inject authentic differential yaw torque into the flight solver.
+  - **Zero-Creep Reverse Thrust:** suppresses forward idle engine thrust when reverse thrust is active (`CEngine + 0x10D`) and cleanly clears `+0x10D` back to `0` when turned off.
+  - **New: Bindable Plane Taxi Reverse Gear (`ModAction::TaxiReverse`):** mappable HOTAS button, `F10 > Flight Systems` toggle, and Launcher UI binding that engages GTA VI's native plane reverse/pushback gear (`INPUT_VEH_PLANE_THROTTLE_DOWN` + smooth runway pushback) with a live `TAXI REV` HUD badge.
+- **Fixed: Control-Loss & Edge-Case Audit.**
+  - Audited `DualSense Edge` disconnect (`error 1167` -> `Gone`) and HOTAS idle/disconnect handling so neither device can lock out the other, and gated `flyloop::apply_enabled()` so saving unrelated menu settings never re-opens HID handles or spams logs.
+
 ## v0.6.1
 
 - **New: F-18 G-Limiter Override (Stick Paddle).**

@@ -3,14 +3,13 @@
 
 use alloc::format;
 use alloc::rc::Rc;
-use alloc::string::String;
 use core::cell::RefCell;
 
 use viper::commands::Args;
 use viper::controls::{self, Control};
-use viper::{Flow, Game, Result, ScriptHandle, Vec3, Vehicle};
+use viper::{Flow, Game, Result, ScriptHandle, Vec3};
 
-use crate::{current_vehicle, systems, State};
+use crate::{current_vehicle, hud_panel, systems, State};
 
 // Verified GTA VI native hashes.
 const HASH_GET_ENTITY_HEIGHT_ABOVE_GROUND: u64 = 0x5F709C16F2C4A451; // (Entity, BOOL) -> float
@@ -34,7 +33,7 @@ const VANILLA_CEILING_Z: f32 = 850.0;
 const MAX_SAFE_SPEED: f32 = 285.0;
 
 const PHYSICS_TICK_MS: u64 = 16;
-const HUD_TICK_MS: u64 = 250;
+const HUD_TICK_MS: u64 = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ClimbBoost {
@@ -251,47 +250,9 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
     Ok(Flow::Continue)
 }
 
-fn format_altitude_hud(
-    g: &Game<'_>,
-    veh: Option<&Vehicle<'_>>,
-    ceiling_removed: bool,
-) -> Option<String> {
-    let me = g.player().ok()?;
-    let (pos, vel, handle) = if let Some(v) = veh {
-        (
-            v.position().ok()?,
-            v.velocity().unwrap_or(Vec3::ZERO),
-            v.handle().ok(),
-        )
-    } else {
-        (
-            me.position().ok()?,
-            me.velocity().unwrap_or(Vec3::ZERO),
-            me.handle().ok(),
-        )
-    };
-
-    let msl = pos.z;
-    let agl = handle
-        .and_then(|h| native_height_above_ground(g, h))
-        .filter(|v| v.is_finite())
-        .unwrap_or(msl);
-    let spd = vel.length() * 3.6; // km/h
-
-    let msl_i = msl as i32;
-    let agl_i = agl as i32;
-    let vs_i = vel.z as i32;
-    let spd_i = spd as i32;
-    let status = if ceiling_removed { "OFF" } else { "VANILLA" };
-    let tags = systems::hud_tags();
-
-    Some(format!(
-        "ALT: {msl_i}m MSL ({agl_i}m AGL) | V/S: {vs_i:+} m/s | {spd_i} km/h | CEILING: {status}{tags}"
-    ))
-}
-
-/// Clears the HUD line if this mod is showing one.
+/// Clears the Scaleform Instrument Panel HUD (and any legacy help text).
 pub fn hide_hud(g: &Game<'_>, st: &mut State) {
+    hud_panel::hide();
     if st.hud_shown {
         let _ = g.clear_help_text();
         st.hud_shown = false;
@@ -300,12 +261,16 @@ pub fn hide_hud(g: &Game<'_>, st: &mut State) {
 }
 
 fn hud_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
-    let (hud_enabled, veh_only, ceiling_removed) = {
+    let (hud_enabled, veh_only, ceiling_removed, hud_pos, mach_speed_ms, ab_switch_cfg) = {
         let st = state.borrow();
+        let fcfg = st.flyer.borrow();
         (
             st.flight_enabled && st.hud_enabled,
             st.hud_vehicle_only,
             st.ceiling_removed,
+            st.hud_pos,
+            fcfg.cfg.sys_mach_speed,
+            fcfg.cfg.sys_ab_switch,
         )
     };
     if !hud_enabled {
@@ -319,18 +284,37 @@ fn hud_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
         return Ok(Flow::Continue);
     }
 
-    if let Some(line) = format_altitude_hud(g, veh.as_ref(), ceiling_removed) {
-        let mut st = state.borrow_mut();
-        st.hud_ticks = st.hud_ticks.saturating_add(1);
-        if line != st.last_hud_text || st.hud_ticks >= 20 {
-            st.hud_ticks = 0;
-            st.hud_shown = true;
-            let _ = g.clear_help_text();
-            let _ = g.help_text(&line, 6_000);
-            st.last_hud_text = line;
-        }
-    }
+    let Some(me) = g.player().ok() else {
+        return Ok(Flow::Continue);
+    };
+    let (pos, vel, handle) = if let Some(v) = veh.as_ref() {
+        let Ok(p) = v.position() else { return Ok(Flow::Continue); };
+        (p, v.velocity().unwrap_or(Vec3::ZERO), v.handle().ok())
+    } else {
+        let Ok(p) = me.position() else { return Ok(Flow::Continue); };
+        (p, me.velocity().unwrap_or(Vec3::ZERO), me.handle().ok())
+    };
 
+    let msl = pos.z;
+    let agl = handle
+        .and_then(|h| native_height_above_ground(g, h))
+        .filter(|v| v.is_finite())
+        .unwrap_or(msl);
+
+    let (engines, engine_count) = systems::engine_hud_telemetry();
+    let data = hud_panel::HudData {
+        speed_ms: vel.length(),
+        alt_msl: msl,
+        alt_agl: agl,
+        vs_ms: vel.z,
+        ceiling_removed,
+        mach_speed_ms,
+        ab_switch_cfg,
+        sys: systems::status(),
+        engines,
+        engine_count,
+    };
+    hud_panel::update(g.now_ms(), hud_pos, &data);
     Ok(Flow::Continue)
 }
 

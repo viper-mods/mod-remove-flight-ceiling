@@ -41,25 +41,26 @@ const ROW_SYS_AIRBRAKE_HOLD: usize = 8;
 const ROW_SYS_FLAPS_STAGE: usize = 9;
 const ROW_SYS_REV_LIVE: usize = 10;
 const ROW_SYS_REV_HOLD: usize = 11;
-const ROW_SYS_GLIM_LIVE: usize = 12;
-const ROW_SYS_GLIM_HOLD: usize = 13;
-const ROW_SYS_OVERG_BREAK: usize = 14;
-const ROW_SYS_OVERG_LIMIT: usize = 15;
-const ROW_SYS_OVERG_SECS: usize = 16;
-const ROW_SYS_FLARES_NOW: usize = 17;
-const ROW_SYS_CHAFF_NOW: usize = 18;
-const ROW_SYS_CM_ALL: usize = 19;
-const ROW_SYS_HELI_GOV: usize = 20;
-const ROW_SYS_HELI_RPM: usize = 21;
-const ROW_SYS_HELI_TAIL_AUTH: usize = 22;
-const ROW_SYS_HELI_TAIL_CUT: usize = 23;
-const ROW_SYS_DS_HAPTICS: usize = 24;
-const ROW_SYS_ENG_MASTER: usize = 25;
-const ROW_SYS_COLD_START: usize = 26;
-const ROW_SYS_ENG1: usize = 27;
-const ROW_SYS_ENG2: usize = 28;
-const ROW_SYS_ENG3: usize = 29;
-const ROW_SYS_ENG4: usize = 30;
+const ROW_SYS_TAXI_REV: usize = 12;
+const ROW_SYS_GLIM_LIVE: usize = 13;
+const ROW_SYS_GLIM_HOLD: usize = 14;
+const ROW_SYS_OVERG_BREAK: usize = 15;
+const ROW_SYS_OVERG_LIMIT: usize = 16;
+const ROW_SYS_OVERG_SECS: usize = 17;
+const ROW_SYS_FLARES_NOW: usize = 18;
+const ROW_SYS_CHAFF_NOW: usize = 19;
+const ROW_SYS_CM_ALL: usize = 20;
+const ROW_SYS_HELI_GOV: usize = 21;
+const ROW_SYS_HELI_RPM: usize = 22;
+const ROW_SYS_HELI_TAIL_AUTH: usize = 23;
+const ROW_SYS_HELI_TAIL_CUT: usize = 24;
+const ROW_SYS_DS_HAPTICS: usize = 25;
+const ROW_SYS_ENG_MASTER: usize = 26;
+const ROW_SYS_COLD_START: usize = 27;
+const ROW_SYS_ENG1: usize = 28;
+const ROW_SYS_ENG2: usize = 29;
+const ROW_SYS_ENG3: usize = 30;
+const ROW_SYS_ENG4: usize = 31;
 
 // HOTAS page.
 const ROW_FLY_ON: usize = 0;
@@ -103,10 +104,11 @@ const ROW_SECTION_ON: usize = 0;
 // Flight Ceiling & Altitude HUD page.
 const ROW_TOGGLE_CEILING: usize = 1;
 const ROW_TOGGLE_HUD: usize = 2;
-const ROW_HUD_VEHICLE_ONLY: usize = 3;
-const ROW_SILENCE_STALL: usize = 4;
-const ROW_CLIMB_BOOST: usize = 5;
-const ROW_BOOST_500M: usize = 6;
+const ROW_HUD_POS: usize = 3;
+const ROW_HUD_VEHICLE_ONLY: usize = 4;
+const ROW_SILENCE_STALL: usize = 5;
+const ROW_CLIMB_BOOST: usize = 6;
+const ROW_BOOST_500M: usize = 7;
 
 // My Hangar page.
 const ROW_REGISTER: usize = 1;
@@ -229,10 +231,13 @@ impl ToolsMenu {
             rows.extend([
                 Row::toggle("Remove Flight Ceiling", st.ceiling_removed)
                     .description("Bypasses the ~850m aircraft ceiling, engine stall cut-out, and lift clamp"),
-                Row::toggle("Altitude HUD Readout", st.hud_enabled)
-                    .description("Shows live MSL, AGL, vertical speed (V/S), and speed on screen"),
+                Row::toggle("Instrument Panel HUD", st.hud_enabled)
+                    .description("Live Scaleform flight panel: Airspeed, Mach, G-Load, Alt, V/S, per-engine RPMs & systems"),
+                Row::action("HUD Panel Position")
+                    .detail(st.hud_pos.label())
+                    .description("Moves the live Instrument Panel corner (Bottom-Right / Top-Right / Bottom-Left)"),
                 Row::toggle("HUD Only in Vehicle", st.hud_vehicle_only)
-                    .description("Automatically hides the altitude readout while on foot"),
+                    .description("Automatically hides the Instrument Panel while on foot"),
                 Row::toggle("Silence Stall Warnings", st.silence_stall)
                     .description("Mutes high-altitude stall warning alarms"),
                 Row::action("High-Altitude Lift Boost")
@@ -662,17 +667,27 @@ impl ToolsMenu {
                 self.set(g, |st| st.hud_enabled = on);
                 flight::sync_tasks(g, &self.state);
                 let _ = g.notify(if on {
-                    "Altitude HUD: ON"
+                    "Instrument Panel HUD: ON"
                 } else {
-                    "Altitude HUD: OFF"
+                    "Instrument Panel HUD: OFF"
                 });
+            }
+            (ROW_HUD_POS, None) => {
+                let label = {
+                    let mut st = self.state.borrow_mut();
+                    st.hud_pos = st.hud_pos.next();
+                    st.save(g);
+                    st.hud_pos.label()
+                };
+                let _ = g.notify(&format!("HUD Position: {label}"));
+                Self::refresh(menu, self.build_flight(g));
             }
             (ROW_HUD_VEHICLE_ONLY, Some(on)) => {
                 self.set(g, |st| st.hud_vehicle_only = on);
                 let _ = g.notify(if on {
-                    "Altitude HUD: Vehicle only"
+                    "Instrument Panel HUD: Vehicle only"
                 } else {
-                    "Altitude HUD: Always visible"
+                    "Instrument Panel HUD: Always visible"
                 });
             }
             (ROW_SILENCE_STALL, Some(on)) => {
@@ -864,7 +879,7 @@ impl ToolsMenu {
                 ),
                 Row::action("Mach Cone Speed")
                     .detail(format!("{} m/s", c.sys_mach_speed))
-                    .description("Transonic threshold for vapor cone & sonic boom (default 95 m/s for GTA VI jet scale)"),
+                    .description("Transonic threshold for vapor cone & sonic boom (default 80 m/s tuned for GTA VI jets)"),
                 Row::toggle("Airbrake", s.airbrake > 0.5).description(
                     "Deploys animated airbrakes & aero drag (also bindable to a HOTAS button or analog axis)",
                 ),
@@ -879,6 +894,9 @@ impl ToolsMenu {
                 ),
                 Row::toggle("Reversers: Hold Mode", c.sys_rev_hold).description(
                     "Off: HOTAS Thrust Reversers button toggles. On: active only while held",
+                ),
+                Row::toggle("Plane Taxi Reverse Gear", s.taxi_rev_on).description(
+                    "Engages ground runway reverse gear for backing up planes cleanly (also bindable on HOTAS -> Buttons)",
                 ),
                 Row::toggle("G-Limiter Override (FBW Off)", s.glim_override).description(
                     "F-18 stick paddle: disables Comp20 FBW & Comp19 rate limiters for raw control authority",
@@ -980,6 +998,14 @@ impl ToolsMenu {
                 let _ = g.notify(if on { "Thrust Reversers: ENGAGED" } else { "Thrust Reversers: STOWED" });
             }
             (ROW_SYS_REV_HOLD, Some(on)) => self.set_fly(g, |c| c.sys_rev_hold = on),
+            (ROW_SYS_TAXI_REV, Some(on)) => {
+                systems::set_taxi_rev(on);
+                let _ = g.notify(if on {
+                    "Plane Taxi Reverse Gear: ENGAGED"
+                } else {
+                    "Plane Taxi Reverse Gear: OFF"
+                });
+            }
             (ROW_SYS_GLIM_LIVE, Some(on)) => {
                 systems::set_glim_override(on);
                 let _ = g.notify(if on { "G-Limiter: OVERRIDE (FBW OFF)" } else { "G-Limiter: NORMAL (FBW ON)" });

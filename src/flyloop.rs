@@ -18,7 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{RefCell, UnsafeCell};
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, AtomicUsize, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering::*};
 
 #[cfg(feature = "test-hook")]
 use viper::controls::{self, Control};
@@ -87,7 +87,9 @@ pub fn publish_config(c: &Config) {
 /// The last inputs the thread computed, for the menu's live rows.
 static LAST: [AtomicU32; 13] = [const { AtomicU32::new(u32::MAX) }; 13];
 static LAST_PAD: AtomicU32 = AtomicU32::new(0);
-static LAST_MOD_ACTIONS: AtomicU16 = AtomicU16::new(0);
+static LAST_MOD_ACTIONS: AtomicU32 = AtomicU32::new(0);
+/// Tracks last applied HOTAS enabled state (`0=unset, 1=off, 2=on`) so unrelated menu saves don't re-open/re-log HID.
+static LAST_ENABLED_APPLIED: AtomicU8 = AtomicU8::new(0);
 
 pub fn last_outputs() -> Outputs {
     let g = |i: usize| {
@@ -131,7 +133,15 @@ fn publish(o: &Outputs, craft: Option<Craft>, split_enabled: bool) {
     } else {
         (o.yaw_left, o.yaw_right)
     };
-    let vals = [o.roll, o.pitch, eff_yaw_l, eff_yaw_r, o.throttle_up, o.throttle_down];
+    // When Plane Taxi Reverse Gear is engaged, feed GTA VI's native plane reverse throttle-down
+    // (`INPUT_VEH_PLANE_THROTTLE_DOWN` / `INPUT_VEH_FLY_THROTTLE_DOWN`) and zero forward throttle.
+    let (eff_thr_up, eff_thr_down) = if is_plane && systems::taxi_rev_on() && !systems::engine_master_off() {
+        let rev_cmd = o.throttle_up.unwrap_or(0.0).max(0.65).clamp(0.4, 1.0);
+        (Some(0.0), Some(rev_cmd))
+    } else {
+        (o.throttle_up, o.throttle_down)
+    };
+    let vals = [o.roll, o.pitch, eff_yaw_l, eff_yaw_r, eff_thr_up, eff_thr_down];
     for (i, v) in vals.iter().enumerate() {
         let active_v = if craft.is_some() { *v } else { None };
         inject::set_value(i, active_v);
@@ -325,7 +335,7 @@ pub struct Flyer {
     cam_orbited: bool,
     cam_idle_since: Option<u64>,
     cam_recenter_ticks: u8,
-    prev_mod_actions: u16,
+    prev_mod_actions: u32,
     #[cfg(feature = "test-hook")]
     test_devs: Vec<hid::Device>,
     #[cfg(feature = "test-hook")]
@@ -452,6 +462,10 @@ fn bindings_summary(cfg: &Config) -> String {
 /// Opens the devices and starts the reader when the feature is on (the X-56 must be read from the
 /// start: it tells a control's position only when it moves).
 pub fn apply_enabled(cfg: &Config) {
+    let want = if cfg.enabled { 2u8 } else { 1u8 };
+    if LAST_ENABLED_APPLIED.swap(want, AcqRel) == want {
+        return;
+    }
     if cfg.enabled {
         let avail = hid::available();
         if avail {
@@ -627,6 +641,15 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
                 let s = systems::flaps_up();
                 let _ = g.notify(&format!("Flaps: {}", systems::flaps_stage_label(s)));
             }
+            // Plane Taxi Reverse Gear toggle.
+            if rising(ModAction::TaxiReverse) {
+                let on = systems::toggle_taxi_rev();
+                let _ = g.notify(if on {
+                    "Plane Taxi Reverse Gear: ENGAGED"
+                } else {
+                    "Plane Taxi Reverse Gear: OFF"
+                });
+            }
             // Airliner / Multi-engine Thrust Reversers (toggle or hold mode).
             if f.cfg.mod_buttons[ModAction::RevThrust as usize].is_some() {
                 if f.cfg.sys_rev_hold {
@@ -772,6 +795,7 @@ fn test_tick(g: &Game<'_>, f: &mut Flyer, craft: Option<Craft>) {
                         }
                     }
                     "rev" => systems::set_rev_thrust(on),
+                    "taxi_rev" => systems::set_taxi_rev(on),
                     "split" => {
                         f.cfg.throttle_combined = !on;
                     }
