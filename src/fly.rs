@@ -199,6 +199,7 @@ pub struct Config {
 
 pub const K_ENABLED: &str = "hotas.fly";
 pub const K_HELI_CENTRE: &str = "hotas.heli_centre";
+pub const K_UI_REV: &str = "hotas.ui_rev";
 /// Test hook (off unless built with `--features test-hook` and set in store.txt): synthetic device
 /// values from `hotas_test.txt`.
 #[cfg(feature = "test-hook")]
@@ -285,6 +286,62 @@ impl Config {
         }
         for (i, t) in PAD_TARGETS.iter().enumerate() {
             out.push((format!("hotas.btn.{}", t.key), self.buttons[i].map(|s| s.encode()).unwrap_or_else(|| String::from("none"))));
+        }
+        out
+    }
+
+    /// Applies flat `[mod]` keys from `viper_remove_flight_ceiling.toml` (written by the launcher
+    /// custom UI: `hotas_fly`, `hotas_heli_centre`, `hotas_axis_<k>`, `hotas_btn_<k>`).
+    pub fn apply_launcher_overrides(&mut self, get: impl Fn(&str) -> Option<String>) {
+        let b = |k: &str| get(k).and_then(|v| v.trim().parse::<bool>().ok());
+        let n = |k: &str| get(k).and_then(|v| v.trim().parse::<u8>().ok());
+        if let Some(v) = b("hotas_fly") {
+            self.enabled = v;
+        }
+        if let Some(v) = b("hotas_heli_centre") {
+            self.heli_centre = v;
+        }
+        for f in FUNCS {
+            let a = &mut self.axes[f as usize];
+            let k = f.key();
+            if let Some(s) = get(&format!("hotas_axis_{k}")) {
+                a.src = AxisSrc::decode(&s);
+            }
+            if let Some(v) = b(&format!("hotas_axis_{k}_invert")) {
+                a.invert = v;
+            }
+            if let Some(v) = n(&format!("hotas_axis_{k}_deadzone")) {
+                a.deadzone = v.min(50);
+            }
+            if let Some(v) = n(&format!("hotas_axis_{k}_curve")) {
+                a.curve = v.min(CURVES.len() as u8 - 1);
+            }
+            if let Some(v) = n(&format!("hotas_axis_{k}_sens")) {
+                a.sens = v.clamp(10, 250);
+            }
+        }
+        for (i, t) in PAD_TARGETS.iter().enumerate() {
+            if let Some(s) = get(&format!("hotas_btn_{}", t.key)) {
+                self.buttons[i] = BtnSrc::decode(&s);
+            }
+        }
+    }
+
+    /// All flat `[mod]` key names read from `viper_remove_flight_ceiling.toml`.
+    pub fn launcher_keys() -> Vec<String> {
+        let mut out = Vec::new();
+        out.push(String::from("hotas_fly"));
+        out.push(String::from("hotas_heli_centre"));
+        for f in FUNCS {
+            let k = f.key();
+            out.push(format!("hotas_axis_{k}"));
+            out.push(format!("hotas_axis_{k}_invert"));
+            out.push(format!("hotas_axis_{k}_deadzone"));
+            out.push(format!("hotas_axis_{k}_curve"));
+            out.push(format!("hotas_axis_{k}_sens"));
+        }
+        for t in &PAD_TARGETS {
+            out.push(format!("hotas_btn_{}", t.key));
         }
         out
     }
@@ -899,5 +956,45 @@ mod tests {
         let o = compute(&c, &devs, Craft::Heli);
         assert!(o.throttle_up.unwrap() > 0.4 && o.throttle_up.unwrap() < 0.6);
         assert_eq!(o.throttle_down, Some(0.0));
+    }
+
+    #[test]
+    fn launcher_toml_overrides_apply_and_unbind() {
+        let mut c = Config::x56_default();
+        let toml = [
+            ("hotas_fly", "true"),
+            ("hotas_heli_centre", "false"),
+            ("hotas_axis_roll", "044f:b10a:1:30"),
+            ("hotas_axis_roll_invert", "true"),
+            ("hotas_axis_roll_deadzone", "12"),
+            ("hotas_axis_roll_curve", "2"),
+            ("hotas_axis_roll_sens", "150"),
+            ("hotas_axis_yaw", "none"),
+            ("hotas_btn_l3", "0738:a221:7"),
+            ("hotas_btn_rt", "none"),
+            ("hotas_btn_dright", "0738:2221:1001"),
+        ];
+        c.apply_launcher_overrides(|k| {
+            toml.iter().find(|(kk, _)| *kk == k).map(|(_, v)| String::from(*v))
+        });
+        assert!(c.enabled);
+        assert!(!c.heli_centre);
+        assert_eq!(c.axes[Func::Roll as usize].src, Some(AxisSrc { vid: 0x044f, pid: 0xb10a, page: 1, usage: 0x30 }));
+        assert!(c.axes[Func::Roll as usize].invert);
+        assert_eq!(c.axes[Func::Roll as usize].deadzone, 12);
+        assert_eq!(c.axes[Func::Roll as usize].curve, 2);
+        assert_eq!(c.axes[Func::Roll as usize].sens, 150);
+        assert_eq!(c.axes[Func::Yaw as usize].src, None);
+        let l3 = PAD_TARGETS.iter().position(|t| t.key == "l3").unwrap();
+        let rt = PAD_TARGETS.iter().position(|t| t.key == "rt").unwrap();
+        let dr = PAD_TARGETS.iter().position(|t| t.key == "dright").unwrap();
+        assert_eq!(c.buttons[l3], Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 7 }));
+        assert_eq!(c.buttons[rt], None);
+        assert_eq!(c.buttons[dr], Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: HAT_BASE + 1 }));
+        // Verify launcher_keys() covers every key we applied.
+        let keys = Config::launcher_keys();
+        for (k, _) in &toml {
+            assert!(keys.iter().any(|x| x == k), "missing launcher key {k}");
+        }
     }
 }

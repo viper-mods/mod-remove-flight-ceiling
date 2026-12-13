@@ -32,6 +32,7 @@ mod presses;
 
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use viper::{Game, Key, Mod, TaskId, Vehicle};
@@ -53,6 +54,62 @@ const K_BOOST: &str = "flight_ceiling.boost";
 /// brought over (`weaponized_aircraft.*`, auto-equip among them).
 const OLD_WEAPON_KEYS: &[&str] = &["aircraft_tools.weapons_enabled", "aircraft_tools.migrated"];
 const OLD_WEAPONS_PREFIX: &str = "weaponized_aircraft.";
+
+/// Flat `[mod]` settings captured from `mods/viper_remove_flight_ceiling.toml` at registration
+/// time (written by the VIper Launcher custom UI `viper_remove_flight_ceiling.ui.html`).
+#[derive(Clone, Default)]
+struct LauncherSettings {
+    ui_rev: Option<String>,
+    flight_enabled: Option<bool>,
+    ceiling_removed: Option<bool>,
+    hud_enabled: Option<bool>,
+    hud_vehicle_only: Option<bool>,
+    silence_stall: Option<bool>,
+    hotas_entries: Vec<(String, String)>,
+}
+
+impl LauncherSettings {
+    fn from_mod(m: &mut Mod) -> Self {
+        let ui_rev = m.setting("hotas_ui_rev").map(String::from);
+        let flight_enabled = m.setting_bool("flight_enabled");
+        let ceiling_removed = m.setting_bool("ceiling_removed");
+        let hud_enabled = m.setting_bool("hud_enabled");
+        let hud_vehicle_only = m.setting_bool("hud_vehicle_only");
+        let silence_stall = m.setting_bool("silence_stall");
+        let mut hotas_entries = Vec::new();
+        for k in fly::Config::launcher_keys() {
+            if let Some(v) = m.setting(&k) {
+                hotas_entries.push((k, String::from(v)));
+            }
+        }
+        Self {
+            ui_rev,
+            flight_enabled,
+            ceiling_removed,
+            hud_enabled,
+            hud_vehicle_only,
+            silence_stall,
+            hotas_entries,
+        }
+    }
+
+    fn has_any(&self) -> bool {
+        self.ui_rev.is_some()
+            || self.flight_enabled.is_some()
+            || self.ceiling_removed.is_some()
+            || self.hud_enabled.is_some()
+            || self.hud_vehicle_only.is_some()
+            || self.silence_stall.is_some()
+            || !self.hotas_entries.is_empty()
+    }
+
+    fn get_hotas(&self, key: &str) -> Option<String> {
+        self.hotas_entries
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    }
+}
 
 pub(crate) struct State {
     // Flight Ceiling & Altitude HUD
@@ -92,7 +149,7 @@ impl State {
         }
     }
 
-    fn load(&mut self, g: &Game<'_>) {
+    fn load(&mut self, g: &Game<'_>, launcher: &LauncherSettings) {
         let s = g.store();
         self.flight_enabled = s.get_bool(K_FLIGHT_ENABLED).unwrap_or(true);
         self.ceiling_removed = s.get_bool(K_CEILING).unwrap_or(true);
@@ -102,9 +159,47 @@ impl State {
         self.climb_boost = ClimbBoost::from_i64(s.get_i64(K_BOOST).unwrap_or(0));
         self.hangar.load(g);
         self.flyer.borrow_mut().cfg = fly::Config::load(|k| s.get(k));
+
+        // Apply settings saved from the VIper Launcher custom UI whenever its revision is newer
+        // than what was last synced to store.txt (or on first run before store.txt has HOTAS keys).
+        let stored_rev = s.get(fly::K_UI_REV);
+        let apply_launcher = match launcher.ui_rev.as_deref() {
+            Some(rev) => stored_rev.as_deref() != Some(rev),
+            None => launcher.has_any() && s.get(fly::K_ENABLED).is_none(),
+        };
+        if apply_launcher {
+            if let Some(v) = launcher.flight_enabled {
+                self.flight_enabled = v;
+            }
+            if let Some(v) = launcher.ceiling_removed {
+                self.ceiling_removed = v;
+            }
+            if let Some(v) = launcher.hud_enabled {
+                self.hud_enabled = v;
+            }
+            if let Some(v) = launcher.hud_vehicle_only {
+                self.hud_vehicle_only = v;
+            }
+            if let Some(v) = launcher.silence_stall {
+                self.silence_stall = v;
+            }
+            self.flyer
+                .borrow_mut()
+                .cfg
+                .apply_launcher_overrides(|k| launcher.get_hotas(k));
+            if let Some(rev) = launcher.ui_rev.as_deref() {
+                let _ = s.set(fly::K_UI_REV, rev);
+            }
+            self.save_store(g);
+            viper::log!(
+                "aircraft-tools: applied launcher settings from viper.toml (rev {}, hotas_fly={})",
+                launcher.ui_rev.as_deref().unwrap_or("initial"),
+                self.flyer.borrow().cfg.enabled
+            );
+        }
     }
 
-    fn save(&self, g: &Game<'_>) {
+    fn save_store(&self, g: &Game<'_>) {
         let s = g.store();
         let _ = s.set(K_FLIGHT_ENABLED, self.flight_enabled);
         let _ = s.set(K_CEILING, self.ceiling_removed);
@@ -119,6 +214,11 @@ impl State {
         for (k, v) in cfg.entries() {
             let _ = s.set(&k, v);
         }
+    }
+
+    fn save(&self, g: &Game<'_>) {
+        self.save_store(g);
+        let cfg = self.flyer.borrow().cfg.clone();
         flyloop::publish_config(&cfg);
         flyloop::apply_enabled(&cfg);
     }
@@ -207,12 +307,13 @@ fn register(m: &mut Mod) {
         "Aircraft Tools: no flight ceiling, altitude HUD, owned aircraft with parking spots, HOTAS check.",
     );
 
+    let launcher = LauncherSettings::from_mod(m);
     let state = Rc::new(RefCell::new(State::new()));
 
     let s_start = Rc::clone(&state);
     m.on_start(move |g| {
         drop_weapon_settings(g);
-        s_start.borrow_mut().load(g);
+        s_start.borrow_mut().load(g, &launcher);
         flight::sync_tasks(g, &s_start);
         hangar::refresh_blips(g, &s_start);
         hangar::sync_task(g, &s_start);

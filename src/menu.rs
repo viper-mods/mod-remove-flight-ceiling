@@ -332,7 +332,7 @@ impl ToolsMenu {
         ))];
         let winmm_ok = hotas::available();
         let winmm = if winmm_ok { hotas::read_all() } else { Vec::new() };
-        let devs = hid::poll();
+        let devs = if flyloop::reader_running() { hid::snapshot() } else { hid::poll() };
         if !winmm_ok && !hid::available() {
             rows.push(Row::action("Joystick API unavailable"));
             return rows;
@@ -682,6 +682,20 @@ impl ToolsMenu {
             _ => None,
         };
         let hooks: String = self.state.borrow().flyer.borrow().hooks_line().into();
+        let devs = hid::snapshot();
+        let reports: u32 = devs.iter().map(|d| d.state.reports).sum();
+        let hid_info = if !c.enabled {
+            String::new()
+        } else if devs.is_empty() {
+            String::from(" | HID: 0 devices")
+        } else {
+            format!(" | HID: {} dev, {} rpt", devs.len(), reports)
+        };
+        let why = if c.enabled && flyloop::craft().is_none() {
+            format!(" [{}]", flyloop::not_flying_reason())
+        } else {
+            String::new()
+        };
         let _ = g;
         Page::new(
             PAGE_FLY,
@@ -690,11 +704,13 @@ impl ToolsMenu {
                 Row::toggle("Fly with HOTAS", c.enabled)
                     .description("Stick, throttle and their buttons fly planes and helicopters (a pad still works too)"),
                 Row::action("Status").detail(status).description(format!(
-                    "Sent to the game: roll {} pitch {} yaw {} throttle {}{}",
+                    "Roll {} pitch {} yaw {} throttle {}{}{}{}",
                     pct(o.roll),
                     pct(o.pitch),
                     pct(yaw),
                     pct(thr),
+                    why,
+                    hid_info,
                     if hooks.is_empty() { String::new() } else { format!(" ({hooks})") }
                 )),
                 Row::submenu("Axes").description("Roll, pitch, yaw, throttle: axis, invert, deadzone, response, sensitivity"),
@@ -858,7 +874,7 @@ impl ToolsMenu {
         }
         hid::set_keep_open(true);
         hid::ensure_open();
-        let devs = hid::poll();
+        let devs = if flyloop::reader_running() { hid::snapshot() } else { hid::poll() };
         let start = (!devs.is_empty()).then_some(devs);
         self.learn = Some((what, g.now_ms() + LEARN_MS, start));
         let _ = g.help_text(
@@ -872,7 +888,7 @@ impl ToolsMenu {
 
     fn learn_tick(&mut self, g: &Game<'_>, menu: &mut Menu, now: u64) {
         let Some((what, until, start)) = self.learn.take() else { return };
-        let devs = hid::poll();
+        let devs = if flyloop::reader_running() { hid::snapshot() } else { hid::poll() };
         let mut done = |me: &mut Self| {
             let enabled = me.flyer_cfg().enabled;
             if !enabled {
@@ -1059,8 +1075,10 @@ impl MenuHandler for ToolsMenu {
                 // Timed by the clock, not by timer runs (those come at the game's irregular rate).
                 let mut shown = u64::MAX;
                 g.every(LOG_POLL_MS, move |g| {
-                    hid::ensure_open();
-                    hid::poll();
+                    if !flyloop::reader_running() {
+                        hid::ensure_open();
+                        hid::poll();
+                    }
                     let now = g.now_ms();
                     if now < until {
                         let secs = (until - now).div_ceil(1000);

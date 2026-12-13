@@ -1357,13 +1357,31 @@ mod imp {
     }
 
     fn fail(o: &mut Open, e: u32) {
+        // 995 ERROR_OPERATION_ABORTED: overlapped read cancelled (e.g., if a thread that issued
+        // a read exited). Stay in Reports mode so the reader thread re-arms cleanly next poll.
+        if e == 995 {
+            o.dev.note = String::from("overlapped read cancelled (995), retrying");
+            return;
+        }
         // 1167 ERROR_DEVICE_NOT_CONNECTED, 2 ERROR_FILE_NOT_FOUND (gone), 1 ERROR_INVALID_FUNCTION.
         if e == 1167 || e == 2 {
             o.dev.mode = ReadMode::Gone;
             o.dev.note = String::from("unplugged");
+            viper::log!(
+                "aircraft-tools: HID {:04x}:{:04x} ({}) disconnected (error {e})",
+                o.dev.vid,
+                o.dev.pid,
+                o.dev.label()
+            );
         } else {
             o.dev.mode = ReadMode::Polled;
             o.dev.note = format!("ReadFile error {e}, polling with HidD_GetInputReport");
+            viper::log!(
+                "aircraft-tools: HID {:04x}:{:04x} ({}) ReadFile error {e}, falling back to HidD_GetInputReport",
+                o.dev.vid,
+                o.dev.pid,
+                o.dev.label()
+            );
         }
     }
 
@@ -1397,7 +1415,15 @@ mod imp {
             o.poll_fails += 1;
             if o.poll_fails >= MAX_POLL_FAILS {
                 o.dev.mode = ReadMode::CapsOnly;
-                o.dev.note = format!("no input: ReadFile and HidD_GetInputReport both failed (error {})", (a.last_error)());
+                let err = (a.last_error)();
+                o.dev.note = format!("no input: ReadFile and HidD_GetInputReport both failed (error {err})");
+                viper::log!(
+                    "aircraft-tools: HID {:04x}:{:04x} ({}) stopped reading: {}",
+                    o.dev.vid,
+                    o.dev.pid,
+                    o.dev.label(),
+                    o.dev.note
+                );
             }
         }
     }

@@ -10,8 +10,9 @@ Everything for flying in one menu (F10, rebindable):
 - **HOTAS**: fly planes and helicopters with a joystick and throttle (Saitek/Logitech X-56 Rhino
   defaults out of the box plus any HID flight stick/throttle): bind roll, pitch, yaw,
   throttle/collective and controller buttons (landing gear, weapons, flares/countermeasures, camera)
-  per device with invert, deadzone, response curve and sensitivity, plus **HOTAS Check** (live
-  readout and Log Devices). Opt-in (off by default).
+  per device in-game or in the **VIper Launcher settings UI** (with live axis/button detector and
+  named flight control indicators), with invert, deadzone, response curve and sensitivity, plus
+  **HOTAS Check** (live readout and Log Devices). Opt-in (off by default).
 
 Each section has its own on/off switch. The store id is still `remove-flight-ceiling`, so earlier
 installs upgrade in place.

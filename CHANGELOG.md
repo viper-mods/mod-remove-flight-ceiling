@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.5.1
+
+- **New: VIper Launcher HOTAS Settings UI (`viper_remove_flight_ceiling.ui.html`).** Configure
+  HOTAS flight bindings directly in the VIper Launcher's Mod Settings tab, synced cleanly with the
+  in-game menu on launch:
+  - **Live HOTAS Detector & Named Indicators**: detects connected joysticks/throttles via the
+    browser Gamepad API, shows live raw axis bars and button pills lighting up in real time as you
+    move/press them, and lights up named flight control indicators (Roll, Pitch, Yaw,
+    Throttle/Collective, Landing Gear, Weapons, Flares, Camera, etc.).
+  - **Axis & Button Binding Editor**: click **Learn** (or pick Device + HID axis/button manually)
+    for Roll, Pitch, Yaw, Throttle/Collective and all 16 pad button targets, with per-axis Invert,
+    Deadzone, Response Curve, Sensitivity, toggles (`Fly with HOTAS`, `Heli: Centre Hovers`,
+    Flight Ceiling & HUD), and **Reset to X-56 Defaults**.
+- **Fixed: aircraft pilot detection and HID stability.**
+  - Pilot detection now reads the player's current vehicle directly without a script-handle
+    round-trip, compares entity addresses instead of 16-byte script handles, and only rejects as a
+    passenger when another ped is explicitly in the pilot seat (fixing `(not flying)` when piloting
+    helicopters like the Buzzard).
+  - Overlapped HID `ReadFile` calls now stay exclusively on the dedicated reader thread while
+    `Fly with HOTAS` is active (preventing rotating game worker threads from triggering
+    `ERROR_OPERATION_ABORTED` / permanent `CapsOnly` fallback on Windows), and `ERROR_OPERATION_ABORTED`
+    (995) retries cleanly instead of downgrading the device.
+- **Clearer HOTAS diagnostics**: logs `Fly with HOTAS ON/OFF` with opened HID device count & names,
+  logs aircraft vehicle checks (`model`, `type`, pilot check, detected `craft`), and displays HID
+  device/report counts plus the exact `not flying` reason on the in-game **HOTAS > Status** row.
+
 ## v0.5.0
 
 - **New: HOTAS Flight (opt-in, off by default).** Fly planes and helicopters with a joystick and

@@ -1,0 +1,1528 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Aircraft Tools — HOTAS &amp; Flight Settings</title>
+<style>
+  :root {
+    --surface: rgba(255, 255, 255, 0.04);
+    --surface-hi: rgba(255, 255, 255, 0.075);
+    --panel: rgba(10, 12, 19, 0.62);
+    --border: rgba(255, 255, 255, 0.09);
+    --border-hi: rgba(255, 255, 255, 0.18);
+    --text: #f4f6fb;
+    --text-dim: #9aa4bf;
+    --text-muted: #687391;
+    --pink: #ff3e8a;
+    --amber: #ff9a44;
+    --cyan: #22d3ee;
+    --green: #34d399;
+    --red: #f87171;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: transparent;
+    color: var(--text);
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    padding: 2px 2px 68px 2px;
+  }
+  .stack { display: flex; flex-direction: column; gap: 11px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 13px 14px;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+  .section-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--cyan);
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+  }
+  .badge.ok {
+    background: rgba(52, 211, 153, 0.14);
+    border-color: rgba(52, 211, 153, 0.35);
+    color: var(--green);
+  }
+  .badge.warn {
+    background: rgba(255, 154, 68, 0.14);
+    border-color: rgba(255, 154, 68, 0.35);
+    color: var(--amber);
+  }
+  .badge.live {
+    background: rgba(34, 211, 238, 0.16);
+    border-color: rgba(34, 211, 238, 0.42);
+    color: var(--cyan);
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .badge.ok .dot, .dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .badge.warn .dot { background: var(--amber); }
+
+  .toggle-list { display: flex; flex-direction: column; gap: 9px; }
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .toggle-copy strong { display: block; font-size: 12.5px; font-weight: 600; }
+  .toggle-copy span { font-size: 11.5px; color: var(--text-dim); }
+  .switch { position: relative; display: inline-flex; align-items: center; cursor: pointer; flex-shrink: 0; }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .track {
+    width: 38px; height: 21px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid var(--border-hi);
+    position: relative;
+    transition: background 0.18s ease;
+  }
+  .thumb {
+    position: absolute; top: 2px; left: 2px;
+    width: 15px; height: 15px; border-radius: 50%;
+    background: #fff;
+    transition: transform 0.18s ease;
+  }
+  .switch input:checked + .track {
+    background: linear-gradient(135deg, var(--pink), var(--amber));
+    border-color: transparent;
+  }
+  .switch input:checked + .track .thumb { transform: translateX(17px); }
+
+  .divider { height: 1px; background: var(--border); margin: 8px 0; }
+
+  .hint-bar {
+    font-size: 11.5px;
+    color: var(--text-dim);
+    background: rgba(34, 211, 238, 0.06);
+    border: 1px solid rgba(34, 211, 238, 0.2);
+    border-radius: 9px;
+    padding: 8px 11px;
+    line-height: 1.45;
+  }
+  .hint-bar.warn {
+    background: rgba(255, 154, 68, 0.08);
+    border-color: rgba(255, 154, 68, 0.26);
+    color: #ffd4a8;
+  }
+  .hint-bar code {
+    color: var(--cyan);
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-size: 11px;
+  }
+
+  /* Named flight indicator strip */
+  .indicator-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  @media (max-width: 620px) {
+    .indicator-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .ind-axis {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 8px 9px;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+  }
+  .ind-axis.lit {
+    border-color: var(--cyan);
+    background: rgba(34, 211, 238, 0.1);
+    box-shadow: 0 0 12px rgba(34, 211, 238, 0.22);
+  }
+  .ind-axis-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 6px;
+    margin-bottom: 5px;
+  }
+  .ind-axis-name { font-size: 11.5px; font-weight: 700; color: var(--text); }
+  .ind-axis-val {
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .ind-axis.lit .ind-axis-val { color: var(--cyan); font-weight: 700; }
+  .meter {
+    position: relative;
+    height: 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  .meter-centre {
+    position: absolute;
+    left: 50%;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: rgba(255, 255, 255, 0.25);
+  }
+  .meter-fill {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: linear-gradient(90deg, var(--cyan), var(--green));
+    border-radius: 999px;
+    transition: left 0.04s linear, width 0.04s linear;
+  }
+  .ind-axis-src {
+    margin-top: 4px;
+    font-size: 10.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ind-btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .ind-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    transition: all 0.08s ease;
+  }
+  .ind-pill.lit {
+    background: rgba(52, 211, 153, 0.22);
+    border-color: var(--green);
+    color: #fff;
+    box-shadow: 0 0 10px rgba(52, 211, 153, 0.4);
+  }
+  .ind-pill.lit .dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .ind-pill.unbound { opacity: 0.48; }
+
+  /* Raw device monitor */
+  .dev-list { display: flex; flex-direction: column; gap: 9px; margin-top: 10px; }
+  .dev-box {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 11px;
+  }
+  .dev-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .dev-name { font-weight: 600; font-size: 12px; color: var(--text); }
+  .dev-meta {
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-size: 11px;
+    color: var(--cyan);
+  }
+  .raw-axes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
+    margin-bottom: 8px;
+  }
+  @media (max-width: 560px) {
+    .raw-axes { grid-template-columns: 1fr; }
+  }
+  .raw-axis {
+    padding: 5px 7px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    transition: border-color 0.1s ease, background 0.1s ease;
+  }
+  .raw-axis.moving {
+    border-color: var(--amber);
+    background: rgba(255, 154, 68, 0.12);
+  }
+  .raw-axis-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    margin-bottom: 4px;
+    gap: 6px;
+  }
+  .raw-axis-lbl { color: var(--text-dim); font-weight: 600; }
+  .raw-axis.moving .raw-axis-lbl { color: #fff; }
+  .raw-axis-num {
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    color: var(--text-muted);
+  }
+  .raw-axis.moving .raw-axis-num { color: var(--amber); font-weight: 700; }
+  .raw-btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .raw-btn {
+    min-width: 34px;
+    padding: 3px 6px;
+    border-radius: 6px;
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-size: 10.5px;
+    text-align: center;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: var(--text-muted);
+    transition: all 0.06s ease;
+  }
+  .raw-btn.down {
+    background: linear-gradient(135deg, var(--pink), var(--amber));
+    border-color: transparent;
+    color: #fff;
+    font-weight: 700;
+    box-shadow: 0 0 10px rgba(255, 62, 138, 0.45);
+  }
+
+  /* Controls / selects / buttons */
+  select, input[type="text"], input[type="number"] {
+    background: rgba(10, 12, 19, 0.9);
+    border: 1px solid var(--border-hi);
+    border-radius: 7px;
+    color: var(--text);
+    padding: 5px 8px;
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+  }
+  select:focus, input[type="text"]:focus, input[type="number"]:focus { border-color: var(--cyan); }
+  .btn {
+    padding: 5px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--border-hi);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.14s ease;
+    white-space: nowrap;
+  }
+  .btn:hover { border-color: var(--cyan); background: rgba(34, 211, 238, 0.12); }
+  .btn.primary {
+    background: linear-gradient(135deg, var(--pink), var(--amber));
+    border-color: transparent;
+    color: #fff;
+    padding: 7px 16px;
+    font-size: 12.5px;
+  }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.learn {
+    border-color: rgba(34, 211, 238, 0.4);
+    background: rgba(34, 211, 238, 0.1);
+    color: var(--cyan);
+  }
+  .btn.learn.active {
+    border-color: var(--pink);
+    background: rgba(255, 62, 138, 0.25);
+    color: #fff;
+    animation: pulse 0.85s infinite alternate;
+  }
+  .btn.ghost {
+    background: transparent;
+    color: var(--text-dim);
+    border-color: var(--border);
+  }
+  .btn.ghost:hover { color: var(--red); border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.08); }
+  @keyframes pulse {
+    from { box-shadow: 0 0 0 rgba(255, 62, 138, 0.2); }
+    to { box-shadow: 0 0 12px rgba(255, 62, 138, 0.55); }
+  }
+
+  /* Axis editor cards */
+  .axis-cards { display: flex; flex-direction: column; gap: 9px; }
+  .axis-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 11px;
+    transition: border-color 0.14s ease;
+  }
+  .axis-card.lit { border-color: rgba(34, 211, 238, 0.55); }
+  .axis-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .axis-title-wrap { display: flex; align-items: center; gap: 8px; }
+  .axis-title { font-size: 13px; font-weight: 700; }
+  .axis-bind-tag {
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--cyan);
+  }
+  .axis-bind-tag.none { color: var(--text-muted); font-style: italic; }
+  .axis-actions { display: flex; align-items: center; gap: 6px; }
+  .axis-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 7px;
+    align-items: end;
+  }
+  @media (max-width: 680px) {
+    .axis-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .field label { font-size: 10.5px; color: var(--text-dim); font-weight: 600; }
+  .field select, .field input { width: 100%; }
+  .chk-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    font-size: 12px;
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+  }
+  .chk-wrap input { accent-color: var(--pink); width: 15px; height: 15px; cursor: pointer; }
+
+  /* Button binding rows */
+  .btn-rows {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px 10px;
+  }
+  @media (max-width: 660px) {
+    .btn-rows { grid-template-columns: 1fr; }
+  }
+  .btn-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 9px;
+    border-radius: 8px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    transition: border-color 0.1s ease, background 0.1s ease;
+  }
+  .btn-row.lit {
+    border-color: var(--green);
+    background: rgba(52, 211, 153, 0.1);
+  }
+  .btn-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .btn-row-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .btn-row-name strong { font-size: 12px; color: var(--text); }
+  .btn-row-hint { font-size: 11px; color: var(--text-dim); }
+  .btn-row-controls {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .btn-row-controls select { flex: 1 1 90px; min-width: 82px; font-size: 11.5px; padding: 4px 6px; }
+  .btn-row-controls input[type="number"] { width: 58px; font-size: 11.5px; padding: 4px 6px; }
+
+  details.fold {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 11px 14px;
+  }
+  details.fold summary {
+    cursor: pointer;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    user-select: none;
+  }
+  details.fold summary::-webkit-details-marker { display: none; }
+  details.fold[open] summary { margin-bottom: 10px; }
+
+  .save-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    background: rgba(12, 15, 24, 0.94);
+    border-top: 1px solid var(--border-hi);
+    backdrop-filter: blur(8px);
+    z-index: 20;
+  }
+  .status { font-size: 11.5px; color: var(--text-dim); }
+  .status.ok { color: var(--green); font-weight: 600; }
+  .status code {
+    color: var(--cyan);
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-size: 11px;
+  }
+</style>
+</head>
+<body>
+<div class="stack">
+
+  <!-- 1. Live HOTAS Detector & Named Control Indicators -->
+  <div class="card">
+    <div class="card-head">
+      <span class="section-title">Live HOTAS Detector &amp; Flight Indicators</span>
+      <span id="gpBadge" class="badge warn"><span class="dot"></span>Waiting for HOTAS input</span>
+    </div>
+
+    <div id="gpNotice" class="hint-bar" style="margin-bottom: 10px;">
+      Move any stick/throttle or press any HOTAS button to wake the browser Gamepad API. Bound flight controls below light up live as you move them.
+    </div>
+
+    <!-- Named flight axes indicators -->
+    <div id="indAxes" class="indicator-grid"></div>
+    <!-- Named flight buttons indicators -->
+    <div id="indBtns" class="ind-btns"></div>
+
+    <!-- Connected raw devices monitor -->
+    <div id="devList" class="dev-list"></div>
+  </div>
+
+  <!-- 2. HOTAS & Flight Toggles -->
+  <div class="card">
+    <div class="card-head">
+      <span class="section-title">HOTAS Flight Controls</span>
+      <button type="button" id="resetX56Btn" class="btn">Reset to X-56 Defaults</button>
+    </div>
+    <div class="toggle-list">
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Fly with HOTAS</strong>
+          <span>Enable joystick &amp; throttle controls when piloting any plane or helicopter (gamepad still works too)</span>
+        </div>
+        <label class="switch">
+          <input id="hotas_fly" type="checkbox" />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="divider"></div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Helicopter: Centre Hovers</strong>
+          <span>On: throttle lever middle holds altitude, forward climbs, back descends. Off: lever is 0–100% climb power</span>
+        </div>
+        <label class="switch">
+          <input id="hotas_heli_centre" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. Flight Axes Binding Editor -->
+  <div class="card">
+    <div class="card-head">
+      <span class="section-title">Axis Bindings</span>
+      <span class="badge">X-56 Rhino defaults preloaded &middot; any HID stick/throttle supported</span>
+    </div>
+    <div id="axisCards" class="axis-cards"></div>
+  </div>
+
+  <!-- 4. Flight Button Bindings Editor -->
+  <div class="card">
+    <div class="card-head">
+      <span class="section-title">Button Bindings</span>
+      <span class="badge">Click Learn then press a HOTAS button, or pick manually</span>
+    </div>
+    <div id="btnRows" class="btn-rows"></div>
+  </div>
+
+  <!-- 5. Flight Ceiling & Altitude HUD -->
+  <details class="fold">
+    <summary>
+      <span class="section-title">Flight Ceiling &amp; Altitude HUD</span>
+      <span class="badge">Optional tuning</span>
+    </summary>
+    <div class="toggle-list">
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Flight Ceiling &amp; HUD</strong>
+          <span>Master switch for ceiling bypass and altitude HUD readout</span>
+        </div>
+        <label class="switch">
+          <input id="flight_enabled" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Remove Flight Ceiling</strong>
+          <span>Bypass the ~850m aircraft ceiling, stall cut-out, and lift clamp</span>
+        </div>
+        <label class="switch">
+          <input id="ceiling_removed" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Altitude HUD Readout</strong>
+          <span>Show live MSL, AGL, vertical speed (V/S), and speed on screen</span>
+        </div>
+        <label class="switch">
+          <input id="hud_enabled" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>HUD Only in Vehicle</strong>
+          <span>Hide the altitude readout while on foot</span>
+        </div>
+        <label class="switch">
+          <input id="hud_vehicle_only" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Silence Stall Warnings</strong>
+          <span>Mute high-altitude stall warning alarms</span>
+        </div>
+        <label class="switch">
+          <input id="silence_stall" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+    </div>
+  </details>
+
+</div>
+
+<div class="save-bar">
+  <span id="status" class="status">Saves to <code>mods/viper_remove_flight_ceiling.toml</code> &amp; syncs on launch</span>
+  <button type="button" id="saveBtn" class="btn primary">Save Settings</button>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const X56_VID = "0738";
+  const X56_STICK_PID = "2221";
+  const X56_THROTTLE_PID = "a221";
+  const HAT_BASE = 1000;
+
+  const AXES_META = [
+    { key: "roll", name: "Roll", centred: true, defSrc: "0738:2221:1:30", defInv: false, defDz: 4, defCurve: 1, defSens: 100 },
+    { key: "pitch", name: "Pitch", centred: true, defSrc: "0738:2221:1:31", defInv: false, defDz: 4, defCurve: 1, defSens: 100 },
+    { key: "yaw", name: "Yaw (Rudder)", centred: true, defSrc: "0738:2221:1:35", defInv: false, defDz: 8, defCurve: 1, defSens: 100 },
+    { key: "throttle", name: "Throttle / Collective", centred: false, defSrc: "0738:a221:1:30", defInv: true, defDz: 4, defCurve: 0, defSens: 100 },
+  ];
+
+  const HID_USAGES = [
+    { page: "1", usage: "30", label: "X (0x30)" },
+    { page: "1", usage: "31", label: "Y (0x31)" },
+    { page: "1", usage: "32", label: "Z (0x32)" },
+    { page: "1", usage: "33", label: "Rx (0x33)" },
+    { page: "1", usage: "34", label: "Ry (0x34)" },
+    { page: "1", usage: "35", label: "Rz / Twist (0x35)" },
+    { page: "1", usage: "36", label: "Slider (0x36)" },
+    { page: "1", usage: "37", label: "Dial (0x37)" },
+    { page: "1", usage: "38", label: "Wheel (0x38)" },
+    { page: "2", usage: "bb", label: "Sim Throttle (02:bb)" },
+    { page: "2", usage: "ba", label: "Sim Rudder (02:ba)" },
+  ];
+
+  const DEADZONES = [0, 2, 4, 6, 8, 12, 20];
+  const CURVES = [
+    { id: 0, name: "Linear", k: 0.0 },
+    { id: 1, name: "Soft", k: 0.3 },
+    { id: 2, name: "Softer", k: 0.55 },
+    { id: 3, name: "Softest", k: 0.8 },
+  ];
+  const SENSITIVITIES = [50, 75, 100, 125, 150, 175, 200];
+
+  const PAD_TARGETS = [
+    { key: "rt", name: "RT / R2", hint: "Fire weapon / throttle", def: "0738:2221:1" },
+    { key: "a", name: "A / Cross", hint: "Fire / aircraft action", def: "" },
+    { key: "x", name: "X / Square", hint: "Switch weapons", def: "" },
+    { key: "l3", name: "L3", hint: "Landing gear / horn", def: "" },
+    { key: "dright", name: "D-pad Right", hint: "Flares / countermeasures / lights", def: "0738:2221:1001" },
+    { key: "view", name: "View / Share", hint: "Camera view", def: "" },
+    { key: "b", name: "B / Circle", hint: "Cinematic camera", def: "" },
+    { key: "r3", name: "R3", hint: "Look behind", def: "" },
+    { key: "lt", name: "LT / L2", hint: "Decelerate / aim", def: "" },
+    { key: "lb", name: "LB / L1", hint: "Rudder left / weapon", def: "" },
+    { key: "rb", name: "RB / R1", hint: "Rudder right / weapon", def: "" },
+    { key: "y", name: "Y / Triangle", hint: "Exit aircraft", def: "" },
+    { key: "dup", name: "D-pad Up", hint: "D-pad Up", def: "0738:2221:1000" },
+    { key: "ddown", name: "D-pad Down", hint: "D-pad Down", def: "0738:2221:1002" },
+    { key: "dleft", name: "D-pad Left", hint: "D-pad Left", def: "0738:2221:1003" },
+    { key: "menu", name: "Menu / Options", hint: "Pause menu", def: "" },
+  ];
+
+  const $ = (id) => document.getElementById(id);
+
+  function parseBool(v, def) {
+    if (typeof v === "boolean") return v;
+    if (typeof v === "string") {
+      const s = v.trim().toLowerCase();
+      if (s === "true" || s === "1" || s === "yes") return true;
+      if (s === "false" || s === "0" || s === "no") return false;
+    }
+    return def;
+  }
+
+  function parseIntClamped(v, def, min, max) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return def;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  }
+
+  function hex4(s) {
+    return String(s || "0000").trim().toLowerCase().replace(/^0x/, "").padStart(4, "0").slice(-4);
+  }
+
+  function parseAxisSrc(s) {
+    if (!s || String(s).trim().toLowerCase() === "none") return null;
+    const p = String(s).trim().toLowerCase().split(":");
+    if (p.length !== 4) return null;
+    if (!p.every((x) => /^[0-9a-f]{1,4}$/.test(x))) return null;
+    return { vid: hex4(p[0]), pid: hex4(p[1]), page: p[2].replace(/^0+/, "") || "0", usage: p[3].replace(/^0+/, "") || "0" };
+  }
+
+  function encodeAxisSrc(a) {
+    if (!a) return "none";
+    return `${hex4(a.vid)}:${hex4(a.pid)}:${a.page}:${a.usage}`;
+  }
+
+  function parseBtnSrc(s) {
+    if (!s || String(s).trim().toLowerCase() === "none") return null;
+    const p = String(s).trim().toLowerCase().split(":");
+    if (p.length !== 3) return null;
+    const n = parseInt(p[2], 10);
+    if (!/^[0-9a-f]{1,4}$/.test(p[0]) || !/^[0-9a-f]{1,4}$/.test(p[1]) || !Number.isFinite(n) || n < 1) return null;
+    return { vid: hex4(p[0]), pid: hex4(p[1]), n };
+  }
+
+  function encodeBtnSrc(b) {
+    if (!b) return "none";
+    return `${hex4(b.vid)}:${hex4(b.pid)}:${b.n}`;
+  }
+
+  function deviceShort(vid, pid) {
+    const v = hex4(vid), p = hex4(pid);
+    if (v === X56_VID && p === X56_STICK_PID) return "X-56 Stick";
+    if (v === X56_VID && p === X56_THROTTLE_PID) return "X-56 Throttle";
+    const found = detectedDevices.find((d) => d.vid === v && d.pid === p);
+    if (found && found.shortName) return found.shortName;
+    return `Dev ${v}:${p}`;
+  }
+
+  function usageName(page, usage) {
+    const u = HID_USAGES.find((h) => h.page === page && h.usage === usage);
+    return u ? u.label.split(" ")[0] : `${page}:${usage}`;
+  }
+
+  function formatAxisSrc(a) {
+    if (!a) return "Unbound";
+    return `${deviceShort(a.vid, a.pid)} ${usageName(a.page, a.usage)}`;
+  }
+
+  function formatBtnSrc(b) {
+    if (!b) return "Unbound";
+    const dev = deviceShort(b.vid, b.pid);
+    if (b.n >= HAT_BASE) {
+      const h = Math.floor((b.n - HAT_BASE) / 10);
+      const d = (b.n - HAT_BASE) % 10;
+      const dirs = ["Up", "Right", "Down", "Left"];
+      return `${dev} Hat${h > 0 ? h + 1 : ""} ${dirs[d % 4]}`;
+    }
+    return `${dev} B${b.n}`;
+  }
+
+  // Parse vendor & product IDs from browser Gamepad.id string.
+  function parseGamepadVidPid(idStr) {
+    const s = String(idStr || "");
+    let m = s.match(/Vendor:\s*([0-9a-f]{4})\s+Product:\s*([0-9a-f]{4})/i);
+    if (m) return { vid: hex4(m[1]), pid: hex4(m[2]) };
+    m = s.match(/^([0-9a-f]{4})-([0-9a-f]{4})-/i);
+    if (m) return { vid: hex4(m[1]), pid: hex4(m[2]) };
+    m = s.match(/vid[_:]([0-9a-f]{4}).*pid[_:]([0-9a-f]{4})/i);
+    if (m) return { vid: hex4(m[1]), pid: hex4(m[2]) };
+    return { vid: "0000", pid: "0000" };
+  }
+
+  // Map a browser gamepad's axis index to the corresponding Windows HID (page, usage).
+  // X-56 Stick (0738:2221) has 5 HID axes: X(30), Y(31), Rx(33), Ry(34), Rz(35) (+ optional POV hat axis).
+  // X-56 Throttle (0738:a221) has 8 HID axes: X(30), Y(31), Z(32), Rx(33), Ry(34), Rz(35), Slider(36), Dial(37).
+  function browserAxisToHid(vid, pid, axisIdx, totalAxes) {
+    const v = hex4(vid), p = hex4(pid);
+    if (v === X56_VID && p === X56_STICK_PID) {
+      const stickMap = ["30", "31", "33", "34", "35"];
+      if (axisIdx < stickMap.length) return { page: "1", usage: stickMap[axisIdx] };
+      if (axisIdx === 5 && totalAxes >= 6) return { page: "1", usage: "39", isHat: true };
+    }
+    if (v === X56_VID && p === X56_THROTTLE_PID) {
+      const thrMap = ["30", "31", "32", "33", "34", "35", "36", "37"];
+      if (axisIdx < thrMap.length) return { page: "1", usage: thrMap[axisIdx] };
+    }
+    const std = ["30", "31", "32", "33", "34", "35", "36", "37", "38"];
+    return { page: "1", usage: std[axisIdx] || (0x30 + axisIdx).toString(16) };
+  }
+
+  function decodeHatAxisValue(val) {
+    // Chromium RawInput encodes 8-way POV hat on [-1..+1], centred > 1.05 (usually 1.2857 or 3.2857).
+    if (!Number.isFinite(val) || val > 1.05 || val < -1.05) return [];
+    const deg = Math.round(((val + 1) / 2) * 315);
+    const out = [];
+    for (let dir = 0; dir < 4; dir++) {
+      const diff = ((deg - dir * 90) % 360 + 360) % 360;
+      if (diff <= 45 || diff >= 315) out.push(dir);
+    }
+    return out;
+  }
+
+  function makeDefaults() {
+    const axes = {};
+    for (const m of AXES_META) {
+      axes[m.key] = {
+        src: parseAxisSrc(m.defSrc),
+        invert: m.defInv,
+        deadzone: m.defDz,
+        curve: m.defCurve,
+        sens: m.defSens,
+      };
+    }
+    const buttons = {};
+    for (const t of PAD_TARGETS) {
+      buttons[t.key] = t.def ? parseBtnSrc(t.def) : null;
+    }
+    return {
+      otherSections: {},
+      hotas_fly: false,
+      hotas_heli_centre: true,
+      flight_enabled: true,
+      ceiling_removed: true,
+      hud_enabled: true,
+      hud_vehicle_only: true,
+      silence_stall: true,
+      axes,
+      buttons,
+    };
+  }
+
+  let state = makeDefaults();
+  let detectedDevices = []; // [{ index, id, shortName, vid, pid, axesCount, buttonsCount }]
+  let prevRawAxes = new Map(); // devKey -> number[]
+  let movingUntil = new Map(); // "devKey:axisIdx" -> timestamp
+  let learnState = null; // { kind: 'axis'|'btn', key, until, baselineAxes, baselineBtns }
+  let gamepadError = null;
+
+  function shapeCentred(v, a) {
+    const s = a.invert ? -v : v;
+    const dz = a.deadzone / 100;
+    const mag = Math.abs(s);
+    if (mag <= dz || dz >= 1) return 0;
+    const m = Math.min(1, (mag - dz) / (1 - dz));
+    const k = (CURVES[a.curve] || CURVES[0]).k;
+    const out = Math.min(1, ((1 - k) * m + k * m * m * m) * (a.sens / 100));
+    return s < 0 ? -out : out;
+  }
+
+  function shapeLever(v, a) {
+    const s = a.invert ? -v : v;
+    const t = Math.max(0, Math.min(1, (s + 1) / 2));
+    const dz = a.deadzone / 100;
+    if (t <= dz || dz >= 1) return 0;
+    const m = Math.min(1, (t - dz) / (1 - dz));
+    const k = (CURVES[a.curve] || CURVES[0]).k;
+    return Math.min(1, ((1 - k) * m + k * m * m * m) * (a.sens / 100));
+  }
+
+  function deviceOptions(selectedVidPid) {
+    const opts = [
+      { val: `${X56_VID}:${X56_STICK_PID}`, label: "X-56 Stick (0738:2221)" },
+      { val: `${X56_VID}:${X56_THROTTLE_PID}`, label: "X-56 Throttle (0738:a221)" },
+    ];
+    for (const d of detectedDevices) {
+      const vp = `${d.vid}:${d.pid}`;
+      if (d.vid !== "0000" && !opts.some((o) => o.val === vp)) {
+        opts.push({ val: vp, label: `${d.shortName} (${vp})` });
+      }
+    }
+    if (selectedVidPid && !opts.some((o) => o.val === selectedVidPid)) {
+      opts.push({ val: selectedVidPid, label: `Custom (${selectedVidPid})` });
+    }
+    return opts;
+  }
+
+  function buildIndicators() {
+    const axHost = $("indAxes");
+    axHost.innerHTML = "";
+    for (const m of AXES_META) {
+      const el = document.createElement("div");
+      el.className = "ind-axis";
+      el.id = `ind_ax_${m.key}`;
+      el.innerHTML =
+        `<div class="ind-axis-head"><span class="ind-axis-name">${m.name}</span><span class="ind-axis-val" id="ind_ax_val_${m.key}">--</span></div>` +
+        `<div class="meter">${m.centred ? '<div class="meter-centre"></div>' : ''}<div class="meter-fill" id="ind_ax_bar_${m.key}" style="left:50%;width:0%"></div></div>` +
+        `<div class="ind-axis-src" id="ind_ax_src_${m.key}"></div>`;
+      axHost.appendChild(el);
+    }
+    const btHost = $("indBtns");
+    btHost.innerHTML = "";
+    for (const t of PAD_TARGETS) {
+      const pill = document.createElement("span");
+      pill.className = "ind-pill";
+      pill.id = `ind_btn_${t.key}`;
+      pill.title = `${t.name} — ${t.hint}`;
+      pill.innerHTML = `<span class="dot"></span><span>${t.hint.split(" / ")[0]} (${t.name.split(" / ")[0]})</span>`;
+      btHost.appendChild(pill);
+    }
+  }
+
+  function renderAxesEditor() {
+    const host = $("axisCards");
+    host.innerHTML = "";
+    for (const m of AXES_META) {
+      const a = state.axes[m.key];
+      const vp = a.src ? `${a.src.vid}:${a.src.pid}` : "";
+      const devOpts = deviceOptions(vp);
+      const isLearning = learnState && learnState.kind === "axis" && learnState.key === m.key;
+
+      const card = document.createElement("div");
+      card.className = "axis-card";
+      card.id = `ax_card_${m.key}`;
+
+      const devOptionsHtml = `<option value="">-- Unbound --</option>` +
+        devOpts.map((o) => `<option value="${o.val}" ${o.val === vp ? "selected" : ""}>${o.label}</option>`).join("");
+
+      const curUsage = a.src ? `${a.src.page}:${a.src.usage}` : "1:30";
+      const usageOptionsHtml = HID_USAGES.map((u) => {
+        const val = `${u.page}:${u.usage}`;
+        return `<option value="${val}" ${val === curUsage ? "selected" : ""}>${u.label}</option>`;
+      }).join("") + (HID_USAGES.some((u) => `${u.page}:${u.usage}` === curUsage) ? "" : `<option value="${curUsage}" selected>Custom (${curUsage})</option>`);
+
+      const dzHtml = DEADZONES.map((d) => `<option value="${d}" ${a.deadzone === d ? "selected" : ""}>${d}%</option>`).join("");
+      const curveHtml = CURVES.map((c) => `<option value="${c.id}" ${a.curve === c.id ? "selected" : ""}>${c.name}</option>`).join("");
+      const sensHtml = SENSITIVITIES.map((s) => `<option value="${s}" ${a.sens === s ? "selected" : ""}>${s}%</option>`).join("");
+
+      card.innerHTML =
+        `<div class="axis-top">` +
+          `<div class="axis-title-wrap">` +
+            `<span class="axis-title">${m.name}</span>` +
+            `<span class="axis-bind-tag ${a.src ? "" : "none"}">${formatAxisSrc(a.src)}</span>` +
+          `</div>` +
+          `<div class="axis-actions">` +
+            `<button type="button" class="btn learn ${isLearning ? "active" : ""}" data-learn-axis="${m.key}">${isLearning ? "Move axis now..." : "Learn"}</button>` +
+            `<button type="button" class="btn ghost" data-clear-axis="${m.key}">Unbind</button>` +
+          `</div>` +
+        `</div>` +
+        `<div class="axis-grid">` +
+          `<div class="field"><label>Device</label><select data-ax-dev="${m.key}">${devOptionsHtml}</select></div>` +
+          `<div class="field"><label>HID Axis</label><select data-ax-usage="${m.key}" ${a.src ? "" : "disabled"}>${usageOptionsHtml}</select></div>` +
+          `<div class="field"><label>Deadzone</label><select data-ax-dz="${m.key}">${dzHtml}</select></div>` +
+          `<div class="field"><label>Response</label><select data-ax-curve="${m.key}">${curveHtml}</select></div>` +
+          `<div class="field"><label>Sensitivity</label><select data-ax-sens="${m.key}">${sensHtml}</select></div>` +
+          `<div class="field"><label>Direction</label><label class="chk-wrap"><input type="checkbox" data-ax-inv="${m.key}" ${a.invert ? "checked" : ""}/> Invert</label></div>` +
+        `</div>`;
+      host.appendChild(card);
+    }
+
+    host.querySelectorAll("[data-learn-axis]").forEach((btn) => {
+      btn.addEventListener("click", () => startLearn("axis", btn.getAttribute("data-learn-axis")));
+    });
+    host.querySelectorAll("[data-clear-axis]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const k = btn.getAttribute("data-clear-axis");
+        state.axes[k].src = null;
+        renderAxesEditor();
+        refreshIndicatorLabels();
+      });
+    });
+    host.querySelectorAll("[data-ax-dev]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const k = sel.getAttribute("data-ax-dev");
+        const v = sel.value;
+        if (!v) {
+          state.axes[k].src = null;
+        } else {
+          const [vid, pid] = v.split(":");
+          const prev = state.axes[k].src;
+          state.axes[k].src = { vid, pid, page: prev ? prev.page : "1", usage: prev ? prev.usage : "30" };
+        }
+        renderAxesEditor();
+        refreshIndicatorLabels();
+      });
+    });
+    host.querySelectorAll("[data-ax-usage]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const k = sel.getAttribute("data-ax-usage");
+        if (!state.axes[k].src) return;
+        const [page, usage] = sel.value.split(":");
+        state.axes[k].src.page = page;
+        state.axes[k].src.usage = usage;
+        renderAxesEditor();
+        refreshIndicatorLabels();
+      });
+    });
+    host.querySelectorAll("[data-ax-dz]").forEach((sel) => {
+      sel.addEventListener("change", () => { state.axes[sel.getAttribute("data-ax-dz")].deadzone = parseInt(sel.value, 10); });
+    });
+    host.querySelectorAll("[data-ax-curve]").forEach((sel) => {
+      sel.addEventListener("change", () => { state.axes[sel.getAttribute("data-ax-curve")].curve = parseInt(sel.value, 10); });
+    });
+    host.querySelectorAll("[data-ax-sens]").forEach((sel) => {
+      sel.addEventListener("change", () => { state.axes[sel.getAttribute("data-ax-sens")].sens = parseInt(sel.value, 10); });
+    });
+    host.querySelectorAll("[data-ax-inv]").forEach((chk) => {
+      chk.addEventListener("change", () => { state.axes[chk.getAttribute("data-ax-inv")].invert = chk.checked; });
+    });
+  }
+
+  function renderButtonsEditor() {
+    const host = $("btnRows");
+    host.innerHTML = "";
+    for (const t of PAD_TARGETS) {
+      const b = state.buttons[t.key];
+      const vp = b ? `${b.vid}:${b.pid}` : "";
+      const devOpts = deviceOptions(vp);
+      const isLearning = learnState && learnState.kind === "btn" && learnState.key === t.key;
+      const isHat = b && b.n >= HAT_BASE;
+      const hatVal = isHat ? String(b.n) : "";
+
+      const row = document.createElement("div");
+      row.className = "btn-row";
+      row.id = `btn_row_${t.key}`;
+
+      const devHtml = `<option value="">-- Unbound --</option>` +
+        devOpts.map((o) => `<option value="${o.val}" ${o.val === vp ? "selected" : ""}>${o.label}</option>`).join("");
+
+      const kindHtml =
+        `<option value="btn" ${!isHat ? "selected" : ""}>Button #</option>` +
+        `<option value="1000" ${hatVal === "1000" ? "selected" : ""}>Hat Up</option>` +
+        `<option value="1001" ${hatVal === "1001" ? "selected" : ""}>Hat Right</option>` +
+        `<option value="1002" ${hatVal === "1002" ? "selected" : ""}>Hat Down</option>` +
+        `<option value="1003" ${hatVal === "1003" ? "selected" : ""}>Hat Left</option>`;
+
+      row.innerHTML =
+        `<div class="btn-row-top">` +
+          `<div class="btn-row-name">` +
+            `<span class="dot" id="btn_dot_${t.key}"></span>` +
+            `<div><strong>${t.hint}</strong> <span class="btn-row-hint">(${t.name})</span></div>` +
+          `</div>` +
+          `<span class="axis-bind-tag ${b ? "" : "none"}">${formatBtnSrc(b)}</span>` +
+        `</div>` +
+        `<div class="btn-row-controls">` +
+          `<select data-bt-dev="${t.key}">${devHtml}</select>` +
+          `<select data-bt-kind="${t.key}" ${b ? "" : "disabled"}>${kindHtml}</select>` +
+          `<input type="number" min="1" max="128" data-bt-num="${t.key}" value="${b && !isHat ? b.n : 1}" ${b && !isHat ? "" : "disabled"} />` +
+          `<button type="button" class="btn learn ${isLearning ? "active" : ""}" data-learn-btn="${t.key}">${isLearning ? "Press..." : "Learn"}</button>` +
+          `<button type="button" class="btn ghost" data-clear-btn="${t.key}">&times;</button>` +
+        `</div>`;
+      host.appendChild(row);
+    }
+
+    host.querySelectorAll("[data-learn-btn]").forEach((btn) => {
+      btn.addEventListener("click", () => startLearn("btn", btn.getAttribute("data-learn-btn")));
+    });
+    host.querySelectorAll("[data-clear-btn]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.buttons[btn.getAttribute("data-clear-btn")] = null;
+        renderButtonsEditor();
+        refreshIndicatorLabels();
+      });
+    });
+    host.querySelectorAll("[data-bt-dev]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const k = sel.getAttribute("data-bt-dev");
+        const v = sel.value;
+        if (!v) {
+          state.buttons[k] = null;
+        } else {
+          const [vid, pid] = v.split(":");
+          const prev = state.buttons[k];
+          state.buttons[k] = { vid, pid, n: prev ? prev.n : 1 };
+        }
+        renderButtonsEditor();
+        refreshIndicatorLabels();
+      });
+    });
+    host.querySelectorAll("[data-bt-kind]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const k = sel.getAttribute("data-bt-kind");
+        if (!state.buttons[k]) return;
+        if (sel.value === "btn") {
+          state.buttons[k].n = 1;
+        } else {
+          state.buttons[k].n = parseInt(sel.value, 10);
+        }
+        renderButtonsEditor();
+        refreshIndicatorLabels();
+      });
+    });
+    host.querySelectorAll("[data-bt-num]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const k = inp.getAttribute("data-bt-num");
+        if (!state.buttons[k]) return;
+        state.buttons[k].n = parseIntClamped(inp.value, 1, 1, 128);
+        renderButtonsEditor();
+        refreshIndicatorLabels();
+      });
+    });
+  }
+
+  function refreshIndicatorLabels() {
+    for (const m of AXES_META) {
+      const el = $(`ind_ax_src_${m.key}`);
+      if (el) el.textContent = formatAxisSrc(state.axes[m.key].src);
+    }
+    for (const t of PAD_TARGETS) {
+      const pill = $(`ind_btn_${t.key}`);
+      if (pill) pill.classList.toggle("unbound", !state.buttons[t.key]);
+    }
+  }
+
+  function readGamepadsSafe() {
+    if (typeof navigator === "undefined" || typeof navigator.getGamepads !== "function") {
+      gamepadError = "Browser Gamepad API is not available in this WebView.";
+      return [];
+    }
+    try {
+      const raw = navigator.getGamepads();
+      gamepadError = null;
+      const list = [];
+      for (let i = 0; i < raw.length; i++) {
+        if (raw[i] && raw[i].connected) list.push(raw[i]);
+      }
+      return list;
+    } catch (err) {
+      gamepadError = "Browser Gamepad API blocked in sandboxed iframe (" + (err && err.message ? err.message : String(err)) + "). You can still pick X-56 / custom VID:PID axes & buttons below, or use in-game Learn.";
+      return [];
+    }
+  }
+
+  function startLearn(kind, key) {
+    if (learnState && learnState.kind === kind && learnState.key === key) {
+      learnState = null;
+      renderAxesEditor();
+      renderButtonsEditor();
+      return;
+    }
+    const pads = readGamepadsSafe();
+    if (!pads.length) {
+      const st = $("status");
+      st.textContent = gamepadError || "Move your HOTAS first so the browser detects it, then click Learn!";
+      st.className = "status";
+      return;
+    }
+    const baselineAxes = new Map();
+    const baselineBtns = new Map();
+    for (const gp of pads) {
+      baselineAxes.set(gp.index, Array.from(gp.axes));
+      baselineBtns.set(gp.index, gp.buttons.map((b) => !!b.pressed));
+    }
+    learnState = { kind, key, until: performance.now() + 8000, baselineAxes, baselineBtns };
+    renderAxesEditor();
+    renderButtonsEditor();
+  }
+
+  let lastDeviceSig = "";
+  function syncDevicePanels(pads) {
+    const sig = pads.map((g) => `${g.index}|${g.id}|${g.axes.length}|${g.buttons.length}`).join(";;");
+    if (sig === lastDeviceSig) return;
+    lastDeviceSig = sig;
+
+    detectedDevices = pads.map((gp) => {
+      const { vid, pid } = parseGamepadVidPid(gp.id);
+      let shortName = String(gp.id || "Controller").replace(/\s*\(Vendor:.*$/i, "").trim();
+      if (vid === X56_VID && pid === X56_STICK_PID) shortName = "X-56 Stick";
+      else if (vid === X56_VID && pid === X56_THROTTLE_PID) shortName = "X-56 Throttle";
+      else if (shortName.length > 22) shortName = shortName.slice(0, 21) + "…";
+      return { index: gp.index, id: gp.id, shortName, vid, pid, axesCount: gp.axes.length, buttonsCount: gp.buttons.length };
+    });
+
+    const badge = $("gpBadge");
+    const notice = $("gpNotice");
+    if (gamepadError) {
+      badge.className = "badge warn";
+      badge.innerHTML = `<span class="dot"></span>Gamepad API unavailable`;
+      notice.className = "hint-bar warn";
+      notice.textContent = gamepadError;
+    } else if (detectedDevices.length === 0) {
+      badge.className = "badge warn";
+      badge.innerHTML = `<span class="dot"></span>Waiting for HOTAS input`;
+      notice.className = "hint-bar";
+      notice.textContent = "Move any stick/throttle or press any HOTAS button to wake the browser Gamepad API. Bound flight controls light up live as you move them.";
+    } else {
+      badge.className = "badge ok";
+      badge.innerHTML = `<span class="dot"></span>${detectedDevices.length} controller${detectedDevices.length === 1 ? "" : "s"} detected`;
+      notice.className = "hint-bar";
+      notice.innerHTML = "Live input active — move any axis or press any button to see its indicator light up, or click <code>Learn</code> on any control below.";
+    }
+
+    const host = $("devList");
+    host.innerHTML = "";
+    for (const d of detectedDevices) {
+      const box = document.createElement("div");
+      box.className = "dev-box";
+      let axesHtml = "";
+      for (let i = 0; i < d.axesCount; i++) {
+        const m = browserAxisToHid(d.vid, d.pid, i, d.axesCount);
+        const hName = m.isHat ? "POV Hat" : usageName(m.page, m.usage);
+        axesHtml +=
+          `<div class="raw-axis" id="raw_ax_${d.index}_${i}">` +
+            `<div class="raw-axis-top"><span class="raw-axis-lbl">Axis ${i} &middot; ${hName}</span><span class="raw-axis-num" id="raw_ax_val_${d.index}_${i}">0%</span></div>` +
+            `<div class="meter"><div class="meter-centre"></div><div class="meter-fill" id="raw_ax_bar_${d.index}_${i}" style="left:50%;width:0%"></div></div>` +
+          `</div>`;
+      }
+      let btnsHtml = "";
+      for (let i = 0; i < d.buttonsCount; i++) {
+        btnsHtml += `<span class="raw-btn" id="raw_bt_${d.index}_${i}">B${i + 1}</span>`;
+      }
+      box.innerHTML =
+        `<div class="dev-head">` +
+          `<span class="dev-name">${d.id}</span>` +
+          `<span class="dev-meta">${d.vid}:${d.pid} &middot; ${d.axesCount} axes &middot; ${d.buttonsCount} btns</span>` +
+        `</div>` +
+        (d.axesCount ? `<div class="raw-axes">${axesHtml}</div>` : "") +
+        (d.buttonsCount ? `<div class="raw-btns">${btnsHtml}</div>` : "");
+      host.appendChild(box);
+    }
+
+    renderAxesEditor();
+    renderButtonsEditor();
+    refreshIndicatorLabels();
+  }
+
+  function setBar(el, val, centred) {
+    if (!el) return;
+    if (centred) {
+      const pct = Math.max(-1, Math.min(1, val)) * 50;
+      if (pct >= 0) {
+        el.style.left = "50%";
+        el.style.width = `${pct.toFixed(1)}%`;
+      } else {
+        el.style.left = `${(50 + pct).toFixed(1)}%`;
+        el.style.width = `${(-pct).toFixed(1)}%`;
+      }
+    } else {
+      const pct = Math.max(0, Math.min(1, val)) * 100;
+      el.style.left = "0%";
+      el.style.width = `${pct.toFixed(1)}%`;
+    }
+  }
+
+  function pollLoop() {
+    const now = performance.now();
+    const pads = readGamepadsSafe();
+    syncDevicePanels(pads);
+
+    // Build lookup of live HID axis values and pressed buttons across all detected pads.
+    const liveAxes = new Map(); // "vid:pid:page:usage" -> float (-1..1)
+    const liveBtns = new Set(); // "vid:pid:n"
+
+    for (const gp of pads) {
+      const { vid, pid } = parseGamepadVidPid(gp.id);
+      const devKey = `${gp.index}`;
+      const prev = prevRawAxes.get(devKey);
+
+      for (let i = 0; i < gp.axes.length; i++) {
+        const rawVal = gp.axes[i];
+        const v = Number.isFinite(rawVal) ? rawVal : 0;
+        const m = browserAxisToHid(vid, pid, i, gp.axes.length);
+        if (m.isHat) {
+          for (const dir of decodeHatAxisValue(v)) {
+            liveBtns.add(`${vid}:${pid}:${HAT_BASE + dir}`);
+          }
+        } else {
+          liveAxes.set(`${vid}:${pid}:${m.page}:${m.usage}`, Math.max(-1, Math.min(1, v)));
+        }
+
+        if (prev && i < prev.length && Math.abs(v - prev[i]) > 0.04) {
+          movingUntil.set(`${devKey}:${i}`, now + 550);
+        }
+        const isMoving = (movingUntil.get(`${devKey}:${i}`) || 0) > now;
+        const axBox = $(`raw_ax_${gp.index}_${i}`);
+        if (axBox) axBox.classList.toggle("moving", isMoving);
+        const axValEl = $(`raw_ax_val_${gp.index}_${i}`);
+        if (axValEl) axValEl.textContent = m.isHat ? (decodeHatAxisValue(v).length ? "Active" : "Centre") : `${Math.round(v * 100)}%`;
+        setBar($(`raw_ax_bar_${gp.index}_${i}`), m.isHat ? 0 : v, true);
+      }
+      prevRawAxes.set(devKey, Array.from(gp.axes));
+
+      for (let i = 0; i < gp.buttons.length; i++) {
+        const down = !!(gp.buttons[i] && gp.buttons[i].pressed);
+        if (down) liveBtns.add(`${vid}:${pid}:${i + 1}`);
+        const btEl = $(`raw_bt_${gp.index}_${i}`);
+        if (btEl) btEl.classList.toggle("down", down);
+      }
+
+      // Check active Learn capture.
+      if (learnState) {
+        if (now > learnState.until) {
+          learnState = null;
+          renderAxesEditor();
+          renderButtonsEditor();
+        } else if (learnState.kind === "axis") {
+          const base = learnState.baselineAxes.get(gp.index);
+          if (base) {
+            let bestI = -1, bestDelta = 0.42;
+            for (let i = 0; i < gp.axes.length; i++) {
+              const m = browserAxisToHid(vid, pid, i, gp.axes.length);
+              if (m.isHat) continue;
+              const d = Math.abs((gp.axes[i] || 0) - (base[i] || 0));
+              if (d > bestDelta) { bestDelta = d; bestI = i; }
+            }
+            if (bestI >= 0) {
+              const m = browserAxisToHid(vid, pid, bestI, gp.axes.length);
+              state.axes[learnState.key].src = { vid, pid, page: m.page, usage: m.usage };
+              learnState = null;
+              renderAxesEditor();
+              refreshIndicatorLabels();
+            }
+          }
+        } else if (learnState.kind === "btn") {
+          const base = learnState.baselineBtns.get(gp.index);
+          if (base) {
+            for (let i = 0; i < gp.buttons.length; i++) {
+              if (gp.buttons[i] && gp.buttons[i].pressed && !base[i]) {
+                state.buttons[learnState.key] = { vid, pid, n: i + 1 };
+                learnState = null;
+                renderButtonsEditor();
+                refreshIndicatorLabels();
+                break;
+              }
+            }
+          }
+          if (learnState) {
+            for (let i = 0; i < gp.axes.length; i++) {
+              const m = browserAxisToHid(vid, pid, i, gp.axes.length);
+              if (!m.isHat) continue;
+              const dirs = decodeHatAxisValue(gp.axes[i]);
+              if (dirs.length) {
+                state.buttons[learnState.key] = { vid, pid, n: HAT_BASE + dirs[0] };
+                learnState = null;
+                renderButtonsEditor();
+                refreshIndicatorLabels();
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Update named flight axis indicators.
+    for (const m of AXES_META) {
+      const a = state.axes[m.key];
+      const box = $(`ind_ax_${m.key}`);
+      const card = $(`ax_card_${m.key}`);
+      const valEl = $(`ind_ax_val_${m.key}`);
+      const barEl = $(`ind_ax_bar_${m.key}`);
+      const keyStr = a.src ? encodeAxisSrc(a.src) : "";
+      if (a.src && liveAxes.has(keyStr)) {
+        const raw = liveAxes.get(keyStr);
+        const shaped = m.centred ? shapeCentred(raw, a) : shapeLever(raw, a);
+        const active = Math.abs(shaped) > 0.03;
+        if (box) box.classList.toggle("lit", active);
+        if (card) card.classList.toggle("lit", active);
+        if (valEl) valEl.textContent = m.centred ? `${shaped >= 0 ? "+" : ""}${Math.round(shaped * 100)}%` : `${Math.round(shaped * 100)}%`;
+        setBar(barEl, shaped, m.centred);
+      } else {
+        if (box) box.classList.remove("lit");
+        if (card) card.classList.remove("lit");
+        if (valEl) valEl.textContent = "--";
+        setBar(barEl, 0, m.centred);
+      }
+    }
+
+    // Update named flight button indicators.
+    for (const t of PAD_TARGETS) {
+      const b = state.buttons[t.key];
+      const down = !!(b && liveBtns.has(encodeBtnSrc(b)));
+      const pill = $(`ind_btn_${t.key}`);
+      if (pill) pill.classList.toggle("lit", down);
+      const row = $(`btn_row_${t.key}`);
+      if (row) row.classList.toggle("lit", down);
+      const dot = $(`btn_dot_${t.key}`);
+      if (dot) dot.classList.toggle("on", down);
+    }
+
+    window.requestAnimationFrame(pollLoop);
+  }
+
+  function syncTogglesToUI() {
+    $("hotas_fly").checked = state.hotas_fly;
+    $("hotas_heli_centre").checked = state.hotas_heli_centre;
+    $("flight_enabled").checked = state.flight_enabled;
+    $("ceiling_removed").checked = state.ceiling_removed;
+    $("hud_enabled").checked = state.hud_enabled;
+    $("hud_vehicle_only").checked = state.hud_vehicle_only;
+    $("silence_stall").checked = state.silence_stall;
+  }
+
+  function applyConfig(parsed) {
+    const next = makeDefaults();
+    if (parsed && typeof parsed === "object") {
+      for (const [sec, entries] of Object.entries(parsed)) {
+        if (sec !== "mod" && entries && typeof entries === "object") {
+          next.otherSections[sec] = { ...entries };
+        }
+      }
+    }
+    const mod = (parsed && parsed.mod) || {};
+    next.hotas_fly = parseBool(mod.hotas_fly, false);
+    next.hotas_heli_centre = parseBool(mod.hotas_heli_centre, true);
+    next.flight_enabled = parseBool(mod.flight_enabled, true);
+    next.ceiling_removed = parseBool(mod.ceiling_removed, true);
+    next.hud_enabled = parseBool(mod.hud_enabled, true);
+    next.hud_vehicle_only = parseBool(mod.hud_vehicle_only, true);
+    next.silence_stall = parseBool(mod.silence_stall, true);
+
+    for (const m of AXES_META) {
+      const a = next.axes[m.key];
+      if (mod[`hotas_axis_${m.key}`] !== undefined) {
+        a.src = parseAxisSrc(mod[`hotas_axis_${m.key}`]);
+      }
+      a.invert = parseBool(mod[`hotas_axis_${m.key}_invert`], m.defInv);
+      a.deadzone = parseIntClamped(mod[`hotas_axis_${m.key}_deadzone`], m.defDz, 0, 50);
+      a.curve = parseIntClamped(mod[`hotas_axis_${m.key}_curve`], m.defCurve, 0, CURVES.length - 1);
+      a.sens = parseIntClamped(mod[`hotas_axis_${m.key}_sens`], m.defSens, 10, 250);
+    }
+    for (const t of PAD_TARGETS) {
+      if (mod[`hotas_btn_${t.key}`] !== undefined) {
+        next.buttons[t.key] = parseBtnSrc(mod[`hotas_btn_${t.key}`]);
+      }
+    }
+
+    state = next;
+    syncTogglesToUI();
+    renderAxesEditor();
+    renderButtonsEditor();
+    refreshIndicatorLabels();
+  }
+
+  function collectParsed() {
+    const out = {};
+    for (const [sec, entries] of Object.entries(state.otherSections || {})) {
+      out[sec] = { ...entries };
+    }
+    const mod = {
+      hotas_ui_rev: Date.now(),
+      hotas_fly: $("hotas_fly").checked,
+      hotas_heli_centre: $("hotas_heli_centre").checked,
+      flight_enabled: $("flight_enabled").checked,
+      ceiling_removed: $("ceiling_removed").checked,
+      hud_enabled: $("hud_enabled").checked,
+      hud_vehicle_only: $("hud_vehicle_only").checked,
+      silence_stall: $("silence_stall").checked,
+    };
+    for (const m of AXES_META) {
+      const a = state.axes[m.key];
+      mod[`hotas_axis_${m.key}`] = encodeAxisSrc(a.src);
+      mod[`hotas_axis_${m.key}_invert`] = a.invert;
+      mod[`hotas_axis_${m.key}_deadzone`] = a.deadzone;
+      mod[`hotas_axis_${m.key}_curve`] = a.curve;
+      mod[`hotas_axis_${m.key}_sens`] = a.sens;
+    }
+    for (const t of PAD_TARGETS) {
+      mod[`hotas_btn_${t.key}`] = encodeBtnSrc(state.buttons[t.key]);
+    }
+    out.mod = mod;
+    return out;
+  }
+
+  buildIndicators();
+  syncTogglesToUI();
+  renderAxesEditor();
+  renderButtonsEditor();
+  refreshIndicatorLabels();
+
+  $("resetX56Btn").addEventListener("click", () => {
+    const keepFly = $("hotas_fly").checked;
+    const keepOther = state.otherSections;
+    state = makeDefaults();
+    state.otherSections = keepOther;
+    state.hotas_fly = keepFly;
+    syncTogglesToUI();
+    renderAxesEditor();
+    renderButtonsEditor();
+    refreshIndicatorLabels();
+  });
+
+  $("saveBtn").addEventListener("click", () => {
+    learnState = null;
+    if (window.viperMod && typeof window.viperMod.saveParsed === "function") {
+      window.viperMod.saveParsed(collectParsed());
+    }
+    const st = $("status");
+    st.textContent = "Settings saved! Restart the game (or reload mod) to apply.";
+    st.className = "status ok";
+    setTimeout(() => {
+      st.innerHTML = "Saves to <code>mods/viper_remove_flight_ceiling.toml</code> &amp; syncs on launch";
+      st.className = "status";
+    }, 2800);
+  });
+
+  if (window.viperMod && typeof window.viperMod.onConfig === "function") {
+    window.viperMod.onConfig((_raw, parsed) => applyConfig(parsed));
+  }
+  window.addEventListener("gamepadconnected", () => { lastDeviceSig = ""; });
+  window.addEventListener("gamepaddisconnected", () => { lastDeviceSig = ""; });
+  window.requestAnimationFrame(pollLoop);
+})();
+</script>
+</body>
+</html>

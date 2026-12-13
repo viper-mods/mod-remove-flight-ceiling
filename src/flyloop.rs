@@ -33,6 +33,10 @@ const TICK_MS: u64 = 100;
 
 /// 0 not flying, 1 plane, 2 helicopter.
 static CRAFT: AtomicU8 = AtomicU8::new(0);
+/// Last observed vehicle state for the menu Status description:
+/// 0 = not in a vehicle, 1 = flying, 2 = passenger seat, 3 = non-aircraft vehicle.
+static VEH_STATE: AtomicU8 = AtomicU8::new(0);
+static VEH_TYPE: AtomicU8 = AtomicU8::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "test-hook")]
 static TEST: AtomicBool = AtomicBool::new(false);
@@ -109,6 +113,20 @@ pub fn craft() -> Option<Craft> {
         1 => Some(Craft::Plane),
         2 => Some(Craft::Heli),
         _ => None,
+    }
+}
+
+/// Whether the background HID reader thread is currently running.
+pub fn reader_running() -> bool {
+    THREAD.load(Relaxed) == 1
+}
+
+/// Short human-readable diagnostic when `craft()` is `None` while HOTAS is enabled.
+pub fn not_flying_reason() -> String {
+    match VEH_STATE.load(Relaxed) {
+        2 => String::from("passenger seat"),
+        3 => format!("vehicle type {} is not an aircraft", VEH_TYPE.load(Relaxed)),
+        _ => String::from("not in an aircraft"),
     }
 }
 
@@ -219,6 +237,7 @@ pub struct Flyer {
     hooks_tried: bool,
     hooks_line: String,
     last_craft: u8,
+    last_veh: usize,
     #[cfg(feature = "test-hook")]
     test_devs: Vec<hid::Device>,
     #[cfg(feature = "test-hook")]
@@ -236,6 +255,7 @@ impl Flyer {
             hooks_tried: false,
             hooks_line: String::new(),
             last_craft: 0,
+            last_veh: 0,
             #[cfg(feature = "test-hook")]
             test_devs: fly::x56_devices(),
             #[cfg(feature = "test-hook")]
@@ -252,20 +272,40 @@ impl Flyer {
     }
 }
 
-/// The aircraft the player is the pilot of, and its kind.
-fn flying(g: &Game<'_>) -> Option<(Craft, u8)> {
-    let v = crate::current_vehicle(g)?;
-    let me = g.player().ok()?.handle().ok()?;
-    let driver = v.driver().ok()??.handle().ok()?;
-    if driver != me {
-        return None;
-    }
-    let t = inject::vehicle_type(v.entity().address())?;
-    match t {
-        1 => Some((Craft::Plane, t)),
-        5 | 6 => Some((Craft::Heli, t)),
-        _ => None,
-    }
+struct VehicleCheck {
+    addr: usize,
+    model: u64,
+    vtype: Option<u8>,
+    me_addr: usize,
+    driver_addr: Option<usize>,
+    is_passenger: bool,
+    craft: Option<Craft>,
+}
+
+/// Inspects the vehicle the player is currently in (if any) and determines whether they are
+/// piloting a plane or helicopter. Reads `me.vehicle()` directly without a script-handle
+/// round-trip and compares entity addresses rather than 16-byte script handles.
+fn inspect_vehicle(g: &Game<'_>) -> Option<VehicleCheck> {
+    let me = g.player().ok()?;
+    let me_addr = me.entity().address();
+    let v = me.vehicle().ok()??;
+    let addr = v.entity().address();
+    let model = v.model().map(|m| m.hash()).unwrap_or(0);
+    let driver_addr = v.driver().ok().flatten().map(|p| p.entity().address());
+    let vtype = inject::vehicle_type(addr);
+    // Only reject as a passenger when another ped is explicitly in the pilot seat; if
+    // `VEHICLE_SEAT_OCCUPANT` returns None/Err while `me.vehicle()` is live, keep piloting active.
+    let is_passenger = matches!(driver_addr, Some(d) if me_addr != 0 && d != me_addr);
+    let craft = if !is_passenger {
+        match vtype {
+            Some(1) => Some(Craft::Plane),
+            Some(5 | 6) => Some(Craft::Heli),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Some(VehicleCheck { addr, model, vtype, me_addr, driver_addr, is_passenger, craft })
 }
 
 /// Starts the timer (once, at start).
@@ -290,17 +330,66 @@ pub fn start(g: &Game<'_>, flyer: Rc<RefCell<Flyer>>) {
 /// Opens the devices and starts the reader when the feature is on (the X-56 must be read from the
 /// start: it tells a control's position only when it moves).
 pub fn apply_enabled(cfg: &Config) {
-    if cfg.enabled && hid::available() {
-        hid::set_keep_open(true);
-        hid::ensure_open();
-        start_thread();
+    if cfg.enabled {
+        let avail = hid::available();
+        if avail {
+            hid::set_keep_open(true);
+            hid::ensure_open();
+            start_thread();
+            let devs = hid::snapshot();
+            let list: Vec<String> = devs
+                .iter()
+                .map(|d| format!("{} ({:04x}:{:04x}, {:?}, {} axes)", d.name, d.vid, d.pid, d.mode, d.state.axes.len()))
+                .collect();
+            viper::log!(
+                "aircraft-tools: Fly with HOTAS ON; HID open: {} device(s) [{}], reader thread state {}",
+                devs.len(),
+                list.join("; "),
+                THREAD.load(Relaxed)
+            );
+        } else {
+            viper::log!("aircraft-tools: Fly with HOTAS ON (HID API unavailable on this system)");
+        }
     } else {
         hid::set_keep_open(false);
+        viper::log!("aircraft-tools: Fly with HOTAS OFF");
     }
 }
 
 fn tick(g: &Game<'_>, f: &mut Flyer) {
-    let craft = if f.cfg.enabled { flying(g) } else { None };
+    let check = if f.cfg.enabled { inspect_vehicle(g) } else { None };
+    if let Some(ref c) = check {
+        VEH_TYPE.store(c.vtype.unwrap_or(0), Relaxed);
+        VEH_STATE.store(
+            if c.craft.is_some() {
+                1
+            } else if c.is_passenger {
+                2
+            } else {
+                3
+            },
+            Relaxed,
+        );
+        if c.addr != f.last_veh {
+            f.last_veh = c.addr;
+            viper::log!(
+                "aircraft-tools: HOTAS vehicle check: addr={:#x} model={:#018x} type={:?} me={:#x} driver={:?} passenger={} -> craft={:?}",
+                c.addr,
+                c.model,
+                c.vtype,
+                c.me_addr,
+                c.driver_addr,
+                c.is_passenger,
+                c.craft
+            );
+        }
+    } else {
+        VEH_STATE.store(0, Relaxed);
+        if f.last_veh != 0 {
+            f.last_veh = 0;
+        }
+    }
+    let craft = check.as_ref().and_then(|c| Some((c.craft?, c.vtype?)));
     let code = match craft {
         Some((Craft::Plane, _)) => 1,
         Some((Craft::Heli, _)) => 2,

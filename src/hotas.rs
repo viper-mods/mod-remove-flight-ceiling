@@ -429,7 +429,11 @@ fn log_hid() -> usize {
     if reopened {
         hid::open();
     }
-    let devs = hid::poll();
+    let devs = if crate::flyloop::reader_running() {
+        hid::snapshot()
+    } else {
+        hid::poll()
+    };
     let n = devs.len();
     let scan = hid::scan();
     viper::log!(
