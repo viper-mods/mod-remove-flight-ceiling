@@ -62,3 +62,8 @@ Don't edit `.github/` or `CODEOWNERS`: they come from the VIper template.
 ## License
 
 GPL-3.0-or-later. See `LICENSE`.
+
+## Credits
+
+- **Kexscracker II** (`@kexscracker2`, [Discord](https://discord.com/users/688883340887064692)) — claimed & built the original Remove Flight Ceiling prototype
+- **bobinson** (`@sirbobinson`, [Discord](https://discord.com/users/733819417489702973)) — My Hangar / aircraft ownership, HOTAS testing & feedback
