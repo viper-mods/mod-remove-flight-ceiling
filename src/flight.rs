@@ -183,7 +183,9 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
     }
 
     if let Ok(h) = veh.handle() {
-        native_keep_engine_alive(g, h);
+        if !systems::engine_master_off() {
+            native_keep_engine_alive(g, h);
+        }
         native_uncap_speed(g, h);
         if silence_stall {
             native_enable_stall_warning(g, h, false);

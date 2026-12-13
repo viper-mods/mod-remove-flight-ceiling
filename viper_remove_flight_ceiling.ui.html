@@ -544,10 +544,42 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
     user-select: none;
   }
   details.fold summary::-webkit-details-marker { display: none; }
-  details.fold[open] summary { margin-bottom: 10px; }
+  details.fold[open] > summary { margin-bottom: 10px; }
+  .fold-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .chev {
+    display: inline-block;
+    font-size: 11px;
+    color: var(--cyan);
+    transition: transform 0.16s ease;
+    transform: rotate(-90deg);
+    line-height: 1;
+  }
+  details.fold[open] > summary .chev { transform: rotate(0deg); }
+  .fold-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 2px 2px 0 2px;
+  }
+  .toolbar-btns { display: inline-flex; gap: 6px; align-items: center; }
 
   .save-bar {
     position: fixed;
@@ -576,12 +608,21 @@
 <body>
 <div class="stack">
 
-  <!-- 1. Live HOTAS Detector & Named Control Indicators -->
-  <div class="card">
-    <div class="card-head">
-      <span class="section-title">Live HOTAS Detector &amp; Flight Indicators</span>
-      <span id="gpBadge" class="badge warn"><span class="dot"></span>Waiting for HOTAS input</span>
+  <!-- Quick toolbar: Expand / Collapse all sections -->
+  <div class="toolbar">
+    <span class="badge live">Aircraft Tools v0.6.1 &middot; Click any section header to fold</span>
+    <div class="toolbar-btns">
+      <button type="button" id="expandAllBtn" class="btn">Expand All</button>
+      <button type="button" id="collapseAllBtn" class="btn">Collapse All</button>
     </div>
+  </div>
+
+  <!-- 1. Live HOTAS Detector & Named Control Indicators -->
+  <details class="fold" open>
+    <summary>
+      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">Live HOTAS Detector &amp; Flight Indicators</span></span>
+      <span class="fold-right"><span id="gpBadge" class="badge warn"><span class="dot"></span>Waiting for HOTAS input</span></span>
+    </summary>
 
     <div id="gpNotice" class="hint-bar" style="margin-bottom: 10px;">
       Move any stick/throttle or press any HOTAS button to wake the browser Gamepad API. Bound flight controls below light up live as you move them.
@@ -594,14 +635,14 @@
 
     <!-- Connected raw devices monitor -->
     <div id="devList" class="dev-list"></div>
-  </div>
+  </details>
 
   <!-- 2. HOTAS & Flight Toggles -->
-  <div class="card">
-    <div class="card-head">
-      <span class="section-title">HOTAS Flight Controls</span>
-      <button type="button" id="resetX56Btn" class="btn">Reset to X-56 Defaults</button>
-    </div>
+  <details class="fold" open>
+    <summary>
+      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">HOTAS Flight Controls</span></span>
+      <span class="fold-right"><button type="button" id="resetX56Btn" class="btn">Reset to X-56 Defaults</button></span>
+    </summary>
     <div class="toggle-list">
       <div class="toggle-row">
         <div class="toggle-copy">
@@ -647,14 +688,14 @@
         </label>
       </div>
     </div>
-  </div>
+  </details>
 
-  <!-- 2b. Flight Systems (v0.6.0): Afterburner, Mach Cone, Airbrake, Flaps, Multi-Engine & Reversers -->
-  <div class="card">
-    <div class="card-head">
-      <span class="section-title">Flight Systems (Afterburner, Mach Cone, Airbrake, Flaps &amp; Reversers)</span>
-      <span class="badge live">v0.6.0 &middot; Engine-level</span>
-    </div>
+  <!-- 2b. Flight Systems (v0.6.1): Afterburner, Mach Cone, Airbrake, Flaps, Multi-Engine, Reversers -->
+  <details class="fold" open>
+    <summary>
+      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">Flight Systems (Afterburner, Mach Cone, Airbrake, Flaps &amp; Reversers)</span></span>
+      <span class="fold-right"><span class="badge live">v0.6.1 &middot; Engine-level</span></span>
+    </summary>
     <div class="toggle-list">
       <div class="toggle-row">
         <div class="toggle-copy">
@@ -729,31 +770,156 @@
         </label>
       </div>
     </div>
-  </div>
+  </details>
+
+  <!-- 2c. Advanced Combat, Helicopter, Cold Start & Haptics Systems (v0.6.1) -->
+  <details class="fold" open>
+    <summary>
+      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">G-Limiter, Over-G, Countermeasures, Helicopter, Cold Start &amp; Haptics</span></span>
+      <span class="fold-right"><span class="badge live">v0.6.1 &middot; Phase 2</span></span>
+    </summary>
+    <div class="toggle-list">
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>F-18 G-Limiter Override: Hold Mode (Stick Paddle)</strong>
+          <span>On: clears FBW &amp; rate limiters while G-Limiter Override button is held (like F/A-18 paddle). Off: press to toggle</span>
+        </div>
+        <label class="switch">
+          <input id="sys_glim_hold" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="divider"></div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Airframe Over-G Structural Breakup</strong>
+          <span>Opt-in realism: sustaining G-load past the threshold shears a wing or control surface cleanly (HUD always shows live G-load)</span>
+        </div>
+        <label class="switch">
+          <input id="sys_overg_break" type="checkbox" />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="slider-row">
+        <div class="toggle-copy">
+          <strong>Over-G Structural Limit</strong>
+          <span>Normal load factor (n_z) threshold before Over-G warning &amp; breakup timer start (6.0 G – 14.0 G)</span>
+        </div>
+        <div class="slider-ctrl">
+          <input id="sys_overg_limit" type="range" min="60" max="140" step="5" value="90" />
+          <span id="sys_overg_limit_val" class="slider-val">9.0 G</span>
+        </div>
+      </div>
+      <div class="slider-row">
+        <div class="toggle-copy">
+          <strong>Over-G Sustained Duration</strong>
+          <span>How long above the G-limit before airframe structural failure triggers (0.5 s – 5.0 s)</span>
+        </div>
+        <div class="slider-ctrl">
+          <input id="sys_overg_secs" type="range" min="5" max="50" step="5" value="20" />
+          <span id="sys_overg_secs_val" class="slider-val">2.0 s</span>
+        </div>
+      </div>
+      <div class="divider"></div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Countermeasures (IR Flares &amp; Chaff) on All Aircraft</strong>
+          <span>On: deploy IR flares &amp; chaff from any plane or helicopter. Off: restricted to weaponized military aircraft</span>
+        </div>
+        <label class="switch">
+          <input id="sys_cm_all_aircraft" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="slider-row">
+        <div class="toggle-copy">
+          <strong>Countermeasure Salvo Count</strong>
+          <span>Number of flare/chaff bursts fired per press (1 – 6)</span>
+        </div>
+        <div class="slider-ctrl">
+          <input id="sys_cm_salvo" type="range" min="1" max="6" step="1" value="3" />
+          <span id="sys_cm_salvo_val" class="slider-val">3</span>
+        </div>
+      </div>
+      <div class="slider-row">
+        <div class="toggle-copy">
+          <strong>Countermeasure Cooldown</strong>
+          <span>Minimum delay between salvos (0.5 s – 5.0 s)</span>
+        </div>
+        <div class="slider-ctrl">
+          <input id="sys_cm_cooldown" type="range" min="500" max="5000" step="250" value="1500" />
+          <span id="sys_cm_cooldown_val" class="slider-val">1.5 s</span>
+        </div>
+      </div>
+      <div class="divider"></div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Helicopter: Manual Rotor RPM (Governor Off)</strong>
+          <span>Opt-in: disable the automatic rotor governor to spool rotors up/down via the optional Heli Rotor RPM axis or F10 menu</span>
+        </div>
+        <label class="switch">
+          <input id="sys_heli_gov_off" type="checkbox" />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="slider-row">
+        <div class="toggle-copy">
+          <strong>Helicopter Tail-Rotor Authority</strong>
+          <span>Scales anti-torque &amp; yaw authority (0%–200%; pair with Cut Tail Rotor button for autorotation/spinout practice)</span>
+        </div>
+        <div class="slider-ctrl">
+          <input id="sys_heli_tail_auth" type="range" min="0" max="200" step="10" value="100" />
+          <span id="sys_heli_tail_auth_val" class="slider-val">100%</span>
+        </div>
+      </div>
+      <div class="divider"></div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>Manual Engine Start (Cold Start)</strong>
+          <span>Opt-in: prevents helicopters &amp; planes from auto-spooling up when you climb in — flip your bound Engine Master button (or F10 &gt; Flight Systems) to start!</span>
+        </div>
+        <label class="switch">
+          <input id="sys_cold_start" type="checkbox" />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+      <div class="divider"></div>
+      <div class="toggle-row">
+        <div class="toggle-copy">
+          <strong>DualSense Flight Haptics Bridge</strong>
+          <span>Streams live turbulence, G-load, afterburner rumble &amp; Mach buffet to DualSense Options (if installed)</span>
+        </div>
+        <label class="switch">
+          <input id="sys_ds_haptics" type="checkbox" checked />
+          <span class="track"><span class="thumb"></span></span>
+        </label>
+      </div>
+    </div>
+  </details>
 
   <!-- 3. Flight Axes Binding Editor -->
-  <div class="card">
-    <div class="card-head">
-      <span class="section-title">Axis Bindings</span>
-      <span class="badge">X-56 Rhino defaults preloaded &middot; any HID stick/throttle supported</span>
-    </div>
+  <details class="fold" open>
+    <summary>
+      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">Axis Bindings</span></span>
+      <span class="fold-right"><span class="badge">X-56 Rhino defaults &middot; Yaw steers nosewheel on ground taxi</span></span>
+    </summary>
     <div id="axisCards" class="axis-cards"></div>
-  </div>
+  </details>
 
   <!-- 4. Flight Button Bindings Editor -->
-  <div class="card">
-    <div class="card-head">
-      <span class="section-title">Button Bindings</span>
-      <span class="badge">Click Learn then press a HOTAS button, or pick manually</span>
-    </div>
+  <details class="fold" open>
+    <summary>
+      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">Button Bindings</span></span>
+      <span class="fold-right"><span class="badge">Click Learn then press a HOTAS button, or pick manually</span></span>
+    </summary>
     <div id="btnRows" class="btn-rows"></div>
-  </div>
+  </details>
 
   <!-- 5. Flight Ceiling & Altitude HUD -->
   <details class="fold">
     <summary>
-      <span class="section-title">Flight Ceiling &amp; Altitude HUD</span>
-      <span class="badge">Optional tuning</span>
+      <span class="fold-left"><span class="chev">&#9662;</span><span class="section-title">Flight Ceiling &amp; Altitude HUD</span></span>
+      <span class="fold-right"><span class="badge">Optional tuning</span></span>
     </summary>
     <div class="toggle-list">
       <div class="toggle-row">
@@ -835,6 +1001,7 @@
     { key: "cam_y", name: "Camera Orbit Y", centred: true, defSrc: "0738:2221:1:34", defInv: false, defDz: 8, defCurve: 1, defSens: 100 },
     { key: "airbrake", name: "Airbrake Axis (Optional)", centred: false, defSrc: "", defInv: false, defDz: 4, defCurve: 0, defSens: 100 },
     { key: "flaps", name: "Flaps Axis (Optional)", centred: false, defSrc: "", defInv: false, defDz: 4, defCurve: 0, defSens: 100 },
+    { key: "rotor_rpm", name: "Heli Rotor RPM (Optional)", centred: false, defSrc: "", defInv: false, defDz: 4, defCurve: 0, defSens: 100 },
   ];
 
   const HID_USAGES = [
@@ -868,11 +1035,17 @@
     { key: "l3", name: "L3", hint: "Landing gear / horn", def: "" },
     { key: "x", name: "X / Square", hint: "Change camera view / yaw left", def: "" },
     { key: "cam_follow", name: "Mod Toggle", hint: "Toggle Follow Camera", def: "" },
+    { key: "engine_master", name: "Flight Sys", hint: "Engine Master Switch (Heli/Plane On/Off & Cold Start)", def: "" },
     { key: "afterburner", name: "Flight Sys", hint: "Afterburner Switch (Dry MIL / Wet AB)", def: "" },
     { key: "airbrake", name: "Flight Sys", hint: "Airbrake (Deploy / Retract)", def: "" },
     { key: "flaps_down", name: "Flight Sys", hint: "Flaps Down (+1 stage: 0/33/66/100%)", def: "" },
     { key: "flaps_up", name: "Flight Sys", hint: "Flaps Up (-1 stage)", def: "" },
     { key: "rev_thrust", name: "Flight Sys", hint: "Airliner Thrust Reversers", def: "" },
+    { key: "glim_override", name: "Flight Sys", hint: "F-18 G-Limiter Override (Stick Paddle)", def: "" },
+    { key: "flares", name: "Flight Sys", hint: "Deploy IR Flares (Seduce Homing Missiles)", def: "" },
+    { key: "chaff", name: "Flight Sys", hint: "Deploy Chaff (Break Radar Lock)", def: "" },
+    { key: "heli_gov", name: "Flight Sys", hint: "Heli Rotor Governor (Auto / Manual RPM)", def: "" },
+    { key: "heli_tail_cut", name: "Flight Sys", hint: "Cut / Restore Helicopter Tail Rotor", def: "" },
     { key: "eng1", name: "Flight Sys", hint: "Engine 1 Shutoff / Restart", def: "" },
     { key: "eng2", name: "Flight Sys", hint: "Engine 2 Shutoff / Restart", def: "" },
     { key: "eng3", name: "Flight Sys", hint: "Engine 3 Shutoff / Restart", def: "" },
@@ -1093,6 +1266,17 @@
       sys_mach_speed: 95,
       sys_airbrake_hold: false,
       sys_rev_hold: false,
+      sys_glim_hold: true,
+      sys_overg_break: false,
+      sys_overg_limit: 90,
+      sys_overg_secs: 20,
+      sys_heli_gov_off: false,
+      sys_heli_tail_auth: 100,
+      sys_cm_all_aircraft: true,
+      sys_cm_salvo: 3,
+      sys_cm_cooldown: 1500,
+      sys_ds_haptics: true,
+      sys_cold_start: false,
       flight_enabled: true,
       ceiling_removed: true,
       hud_enabled: true,
@@ -1704,6 +1888,22 @@
     $("sys_mach_speed_val").textContent = `${state.sys_mach_speed} m/s`;
     $("sys_airbrake_hold").checked = state.sys_airbrake_hold;
     $("sys_rev_hold").checked = state.sys_rev_hold;
+    $("sys_glim_hold").checked = state.sys_glim_hold;
+    $("sys_overg_break").checked = state.sys_overg_break;
+    $("sys_overg_limit").value = String(state.sys_overg_limit);
+    $("sys_overg_limit_val").textContent = `${(state.sys_overg_limit / 10).toFixed(1)} G`;
+    $("sys_overg_secs").value = String(state.sys_overg_secs);
+    $("sys_overg_secs_val").textContent = `${(state.sys_overg_secs / 10).toFixed(1)} s`;
+    $("sys_cm_all_aircraft").checked = state.sys_cm_all_aircraft;
+    $("sys_cm_salvo").value = String(state.sys_cm_salvo);
+    $("sys_cm_salvo_val").textContent = String(state.sys_cm_salvo);
+    $("sys_cm_cooldown").value = String(state.sys_cm_cooldown);
+    $("sys_cm_cooldown_val").textContent = `${(state.sys_cm_cooldown / 1000).toFixed(2).replace(/0$/, "")} s`;
+    $("sys_heli_gov_off").checked = state.sys_heli_gov_off;
+    $("sys_heli_tail_auth").value = String(state.sys_heli_tail_auth);
+    $("sys_heli_tail_auth_val").textContent = `${state.sys_heli_tail_auth}%`;
+    $("sys_ds_haptics").checked = state.sys_ds_haptics;
+    $("sys_cold_start").checked = state.sys_cold_start;
     $("flight_enabled").checked = state.flight_enabled;
     $("ceiling_removed").checked = state.ceiling_removed;
     $("hud_enabled").checked = state.hud_enabled;
@@ -1732,6 +1932,17 @@
     next.sys_mach_speed = parseIntClamped(mod.sys_mach_speed, 95, 65, 340);
     next.sys_airbrake_hold = parseBool(mod.sys_airbrake_hold, false);
     next.sys_rev_hold = parseBool(mod.sys_rev_hold, false);
+    next.sys_glim_hold = parseBool(mod.sys_glim_hold, true);
+    next.sys_overg_break = parseBool(mod.sys_overg_break, false);
+    next.sys_overg_limit = parseIntClamped(mod.sys_overg_limit, 90, 60, 140);
+    next.sys_overg_secs = parseIntClamped(mod.sys_overg_secs, 20, 5, 50);
+    next.sys_heli_gov_off = parseBool(mod.sys_heli_gov_off, false);
+    next.sys_heli_tail_auth = parseIntClamped(mod.sys_heli_tail_auth, 100, 0, 200);
+    next.sys_cm_all_aircraft = parseBool(mod.sys_cm_all_aircraft, true);
+    next.sys_cm_salvo = parseIntClamped(mod.sys_cm_salvo, 3, 1, 6);
+    next.sys_cm_cooldown = parseIntClamped(mod.sys_cm_cooldown, 1500, 500, 5000);
+    next.sys_ds_haptics = parseBool(mod.sys_ds_haptics, true);
+    next.sys_cold_start = parseBool(mod.sys_cold_start, false);
     next.flight_enabled = parseBool(mod.flight_enabled, true);
     next.ceiling_removed = parseBool(mod.ceiling_removed, true);
     next.hud_enabled = parseBool(mod.hud_enabled, true);
@@ -1779,6 +1990,17 @@
       sys_mach_speed: parseIntClamped($("sys_mach_speed").value, 95, 65, 340),
       sys_airbrake_hold: $("sys_airbrake_hold").checked,
       sys_rev_hold: $("sys_rev_hold").checked,
+      sys_glim_hold: $("sys_glim_hold").checked,
+      sys_overg_break: $("sys_overg_break").checked,
+      sys_overg_limit: parseIntClamped($("sys_overg_limit").value, 90, 60, 140),
+      sys_overg_secs: parseIntClamped($("sys_overg_secs").value, 20, 5, 50),
+      sys_heli_gov_off: $("sys_heli_gov_off").checked,
+      sys_heli_tail_auth: parseIntClamped($("sys_heli_tail_auth").value, 100, 0, 200),
+      sys_cm_all_aircraft: $("sys_cm_all_aircraft").checked,
+      sys_cm_salvo: parseIntClamped($("sys_cm_salvo").value, 3, 1, 6),
+      sys_cm_cooldown: parseIntClamped($("sys_cm_cooldown").value, 1500, 500, 5000),
+      sys_ds_haptics: $("sys_ds_haptics").checked,
+      sys_cold_start: $("sys_cold_start").checked,
       flight_enabled: $("flight_enabled").checked,
       ceiling_removed: $("ceiling_removed").checked,
       hud_enabled: $("hud_enabled").checked,
@@ -1821,8 +2043,37 @@
     state.sys_mach_speed = parseIntClamped($("sys_mach_speed").value, 95, 65, 340);
     $("sys_mach_speed_val").textContent = `${state.sys_mach_speed} m/s`;
   });
+  $("sys_overg_limit").addEventListener("input", () => {
+    state.sys_overg_limit = parseIntClamped($("sys_overg_limit").value, 90, 60, 140);
+    $("sys_overg_limit_val").textContent = `${(state.sys_overg_limit / 10).toFixed(1)} G`;
+  });
+  $("sys_overg_secs").addEventListener("input", () => {
+    state.sys_overg_secs = parseIntClamped($("sys_overg_secs").value, 20, 5, 50);
+    $("sys_overg_secs_val").textContent = `${(state.sys_overg_secs / 10).toFixed(1)} s`;
+  });
+  $("sys_cm_salvo").addEventListener("input", () => {
+    state.sys_cm_salvo = parseIntClamped($("sys_cm_salvo").value, 3, 1, 6);
+    $("sys_cm_salvo_val").textContent = String(state.sys_cm_salvo);
+  });
+  $("sys_cm_cooldown").addEventListener("input", () => {
+    state.sys_cm_cooldown = parseIntClamped($("sys_cm_cooldown").value, 1500, 500, 5000);
+    $("sys_cm_cooldown_val").textContent = `${(state.sys_cm_cooldown / 1000).toFixed(2).replace(/0$/, "")} s`;
+  });
+  $("sys_heli_tail_auth").addEventListener("input", () => {
+    state.sys_heli_tail_auth = parseIntClamped($("sys_heli_tail_auth").value, 100, 0, 200);
+    $("sys_heli_tail_auth_val").textContent = `${state.sys_heli_tail_auth}%`;
+  });
 
-  $("resetX56Btn").addEventListener("click", () => {
+  $("expandAllBtn").addEventListener("click", () => {
+    document.querySelectorAll("details.fold").forEach((d) => { d.open = true; });
+  });
+  $("collapseAllBtn").addEventListener("click", () => {
+    document.querySelectorAll("details.fold").forEach((d) => { d.open = false; });
+  });
+
+  $("resetX56Btn").addEventListener("click", (ev) => {
+    if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+    if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
     const keepFly = $("hotas_fly").checked;
     const keepOther = state.otherSections;
     state = makeDefaults();

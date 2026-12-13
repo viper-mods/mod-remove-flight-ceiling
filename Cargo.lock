@@ -23,7 +23,7 @@ source = "git+https://github.com/viper-community/viper?rev=084941115bf3ecf094859
 
 [[package]]
 name = "viper-remove-flight-ceiling"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "viper",
 ]

@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.6.1
+
+- **New: F-18 G-Limiter Override (Stick Paddle).**
+  - Bindable HOTAS button (`G-Limiter Override`, default Hold mode like the F/A-18 paddle switch; toggle mode also available in Launcher UI and `F10 > Flight Systems`). Clears `Comp20 + 0x2A8` (`aero + 0x288` FBW limiter) and `Comp19 + 0x10` bit `0x04` (lateral stabilizer / rate limiters) on planes while active, cleanly restoring vanilla values when released, exiting, or unloading, with a live `GLIM-OVR` tag on the HUD.
+- **New: Live G-Load Readout & Optional Airframe Over-G Structural Breakup.**
+  - Reads pure normal load factor ($n_z$) from `Comp20 + 0x7C` (`aero + 0x5C`) and displays live G-load (`1.0G` / `OVER-G!`) on the Altitude HUD.
+  - Opt-in **Airframe Over-G Structural Breakup** (`sys_overg_break`, off by default) with tunable G-limit (`6.0–14.0 G`, default `9.0 G`) and sustained duration (`0.5–5.0 s`, default `2.0 s`). Warns via HUD flash & subtle camera shake, then cleanly detaches a wing or control surface via `Vehicle_DetachBoneFragment` + `Plane_OnControlSurfaceDetached`.
+- **New: Military Countermeasures (IR Flares & Chaff + RWR Alert).**
+  - Bindable HOTAS buttons (**Deploy IR Flares**, **Deploy Chaff**) plus `F10 > Flight Systems` triggers, configurable salvo count (`1–6`), cooldown (`0.5–5.0 s`), and all-aircraft vs military-only mode.
+  - Hooks `CProjectileRocket_UpdateHoming` and `Vehicle_NotifyIncomingHomingMissile` for live `RWR!` HUD alerts: **Chaff** breaks homing radar lock via `CProjectile_SetHomingTarget(nullptr)` so missiles go ballistic and silence RWR; **IR Flares** simulate a falling flare decoy and seduce incoming missiles off your aircraft onto the flare position (`Comp18 + 0x70` / `+0x10`), with particle bursts behind the aircraft.
+- **New: Helicopter Direct Rotor RPM / Governor, Tail-Rotor Authority & Failure, and Engine Master + Manual Cold Start.**
+  - **Manual Rotor RPM / Governor Off** (`Heli Rotor Governor` button + optional analog `Heli Rotor RPM` HOTAS axis + menu presets `0–100%`) driving `Heli_EngineUpdate` (`CEngine + 0x34 / +0x70 / +0x10C / +0x110`) to spool rotors down/up manually.
+  - **Tail-Rotor Authority (`0–200%`) & Cut Tail Rotor** button for authentic main-rotor reaction torque spinout / autorotation practice.
+  - **Engine Master Switch & Opt-In Manual Cold Start (`sys_cold_start`, off by default):** prevents helicopters and planes from auto-spooling up when you climb in (`stay_off = true` + `CEngine + 0x10C`) until you flip your bound **Engine Master Switch** (or `F10 > Flight Systems > Engine Master Switch`) ON, with `ENG-OFF` HUD indicator.
+- **New: Plane Ground-Taxi Nosewheel Steering via HOTAS Yaw.**
+  - Feeds your HOTAS **Yaw** axis (rudder pedals / stick twist) directly into GTA VI's native vehicle steering path (`Comp12` `steering` channel `0x74D5E091` via `VehicleControl_SetSteering` + `INPUT_VEH_MOVE_LR`) so fixed-wing planes steer smoothly on the runway while taxiing.
+- **New: DualSense Flight Haptics Bridge (`DualSense Options v0.3.9+`).**
+  - Streams live turbulence (`|Comp20 + 0x170|`), G-load (`Comp20 + 0x7C`), Wet Afterburner state, and Mach cone buffet intensity to `viper-dualsense-options::aircraft_haptics` each tick (toggleable via `sys_ds_haptics`, default ON; zero overhead or log spam if DualSense Options isn't installed).
+- **Improved: Root Flight Ceiling Bypass (700m / 2,450m / Zone Ceilings).**
+  - Replaced the `.rdata` constant patch with per-player detours on `Aircraft_AirDensityCeiling` (`0x18F670`) and `GetFlightCeilingZ` (`0xB84C90`), bypassing the 700 m player ceiling, the 2,450 m NPC/fallback ceiling, and zone ceilings cleanly without modifying shared `.rdata` floats.
+- **Improved: Collapsible Launcher Settings UI (`viper_remove_flight_ceiling.ui.html`).**
+  - Every settings section is now collapsible with a clickable header & chevron plus top **Expand All / Collapse All** buttons, and exposes all Phase 2 toggles, sliders, `Heli Rotor RPM` axis, and 6 new Flight Systems HOTAS buttons (`Engine Master`, `G-Limiter Override`, `Deploy IR Flares`, `Deploy Chaff`, `Heli Rotor Governor`, `Cut Tail Rotor`).
+
 ## v0.6.0
 
 - **New: True Root Altitude Ceiling Removal (`g_PlayerFlightCeilingZ`).**

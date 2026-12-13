@@ -85,7 +85,7 @@ pub fn publish_config(c: &Config) {
 }
 
 /// The last inputs the thread computed, for the menu's live rows.
-static LAST: [AtomicU32; 12] = [const { AtomicU32::new(u32::MAX) }; 12];
+static LAST: [AtomicU32; 13] = [const { AtomicU32::new(u32::MAX) }; 13];
 static LAST_PAD: AtomicU32 = AtomicU32::new(0);
 static LAST_MOD_ACTIONS: AtomicU16 = AtomicU16::new(0);
 
@@ -107,6 +107,7 @@ pub fn last_outputs() -> Outputs {
         throttle_right: g(9),
         airbrake_axis: g(10),
         flaps_axis: g(11),
+        rotor_rpm_axis: g(12),
         pad: LAST_PAD.load(Relaxed),
         mod_actions: LAST_MOD_ACTIONS.load(Relaxed),
     }
@@ -114,14 +115,44 @@ pub fn last_outputs() -> Outputs {
 
 /// Puts one set of inputs where the game's next read finds them.
 fn publish(o: &Outputs, craft: Option<Craft>, split_enabled: bool) {
-    let vals = [o.roll, o.pitch, o.yaw_left, o.yaw_right, o.throttle_up, o.throttle_down];
     let is_plane = craft == Some(Craft::Plane);
+    let is_heli = craft == Some(Craft::Heli);
+    // Apply helicopter tail-rotor failure (uncommanded main-rotor torque spin) and authority scale.
+    let (eff_yaw_l, eff_yaw_r) = if is_heli {
+        if systems::heli_tail_cut() && !systems::engine_master_off() {
+            (Some(0.0), Some(1.0))
+        } else {
+            let auth = systems::heli_tail_auth_scale();
+            (
+                o.yaw_left.map(|v| (v * auth).clamp(0.0, 1.0)),
+                o.yaw_right.map(|v| (v * auth).clamp(0.0, 1.0)),
+            )
+        }
+    } else {
+        (o.yaw_left, o.yaw_right)
+    };
+    let vals = [o.roll, o.pitch, eff_yaw_l, eff_yaw_r, o.throttle_up, o.throttle_down];
     for (i, v) in vals.iter().enumerate() {
         let active_v = if craft.is_some() { *v } else { None };
         inject::set_value(i, active_v);
         inject::set_value(6 + i, if is_plane { *v } else { None });
         LAST[i].store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
     }
+    // Feed plane HOTAS Yaw into nosewheel ground-taxi steering (slot 12 = INPUT_VEH_MOVE_LR,
+    // plus Comp12 steering channel 0x74D5E091 in systems::solver_hook).
+    let taxi_yaw = if is_plane {
+        match (o.yaw_left, o.yaw_right) {
+            (Some(l), Some(r)) => Some((l - r).clamp(-1.0, 1.0)),
+            (Some(l), None) => Some(l.clamp(-1.0, 1.0)),
+            (None, Some(r)) => Some((-r).clamp(-1.0, 1.0)),
+            (None, None) => None,
+        }
+    } else {
+        None
+    };
+    // INPUT_VEH_MOVE_LR uses negative = left, positive = right; Comp12 steering uses positive = left.
+    inject::set_value(12, taxi_yaw.map(|y| -y));
+    systems::set_taxi_yaw(taxi_yaw);
     let pack = |v: Option<f32>| v.map(f32::to_bits).unwrap_or(u32::MAX);
     LAST[6].store(pack(o.cam_x), Relaxed);
     LAST[7].store(pack(o.cam_y), Relaxed);
@@ -129,21 +160,23 @@ fn publish(o: &Outputs, craft: Option<Craft>, split_enabled: bool) {
     LAST[9].store(pack(o.throttle_right), Relaxed);
     LAST[10].store(pack(o.airbrake_axis), Relaxed);
     LAST[11].store(pack(o.flaps_axis), Relaxed);
+    LAST[12].store(pack(o.rotor_rpm_axis), Relaxed);
     if craft.is_some() {
         inject::set_cam(o.cam_x, o.cam_y);
     } else {
         inject::set_cam(None, None);
     }
-    if is_plane {
+    if is_plane || is_heli {
         systems::set_analog_axes(
-            split_enabled,
-            o.throttle_left,
-            o.throttle_right,
-            o.airbrake_axis,
-            o.flaps_axis,
+            is_plane && split_enabled,
+            if is_plane { o.throttle_left } else { None },
+            if is_plane { o.throttle_right } else { None },
+            if is_plane { o.airbrake_axis } else { None },
+            if is_plane { o.flaps_axis } else { None },
+            if is_heli { o.rotor_rpm_axis } else { None },
         );
     } else {
-        systems::set_analog_axes(false, None, None, None, None);
+        systems::set_analog_axes(false, None, None, None, None, None);
     }
     inject::set_pad(o.pad);
     LAST_PAD.store(o.pad, Relaxed);
@@ -455,10 +488,12 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
         viper::log!("aircraft-tools: Flight Systems hooks: {line}");
     }
 
-    // Always inspect piloted vehicle so Flight Systems attach to planes even if HOTAS is off.
+    // Always inspect piloted vehicle so Flight Systems attach to planes & helicopters even if HOTAS is off.
     let check = inspect_vehicle(g);
     let plane_addr = check.as_ref().and_then(|c| (c.craft == Some(Craft::Plane)).then_some(c.addr));
-    systems::update_player_plane(g, plane_addr);
+    let heli_addr = check.as_ref().and_then(|c| (c.craft == Some(Craft::Heli)).then_some(c.addr));
+    let ped_addr = check.as_ref().map(|c| c.me_addr).filter(|&a| a != 0);
+    systems::update_player_aircraft(g, plane_addr, heli_addr, ped_addr);
 
     let check = if f.cfg.enabled { check } else { None };
     if let Some(ref c) = check {
@@ -613,6 +648,39 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
                     let _ = g.notify(&format!("Engine {}: {}", idx + 1, if off { "SHUT OFF" } else { "RUNNING" }));
                 }
             }
+            // F-18 G-Limiter Override (Stick Paddle: hold or toggle).
+            if f.cfg.mod_buttons[ModAction::GlimOverride as usize].is_some() {
+                if f.cfg.sys_glim_hold {
+                    systems::set_glim_override(held(ModAction::GlimOverride));
+                } else if rising(ModAction::GlimOverride) {
+                    let on = systems::toggle_glim_override();
+                    let _ = g.notify(if on { "G-Limiter: OVERRIDE (FBW OFF)" } else { "G-Limiter: NORMAL (FBW ON)" });
+                }
+            }
+        }
+        if code == 2 {
+            // Helicopter Rotor Governor toggle & Cut Tail Rotor.
+            if rising(ModAction::HeliGov) {
+                let off = systems::toggle_heli_gov_off();
+                let _ = g.notify(if off { "Heli Rotor Governor: OFF (Manual RPM)" } else { "Heli Rotor Governor: AUTO" });
+            }
+            if rising(ModAction::HeliTailCut) {
+                let cut = systems::toggle_heli_tail_cut();
+                let _ = g.notify(if cut { "Tail Rotor: FAILED (Cut)" } else { "Tail Rotor: RESTORED" });
+            }
+        }
+        // Engine Master On/Off Switch works on both planes and helicopters!
+        if rising(ModAction::EngineMaster) {
+            let on = systems::toggle_engine_master();
+            let _ = g.notify(if on { "Engine Master: ON (starting)" } else { "Engine Master: OFF" });
+        }
+        // Countermeasures (IR Flares & Chaff) work on both planes and helicopters!
+        let now_cm = g.now_ms();
+        if rising(ModAction::Flares) && systems::deploy_flares(now_cm) {
+            let _ = g.notify("Countermeasures: IR FLARES!");
+        }
+        if rising(ModAction::Chaff) && systems::deploy_chaff(now_cm) {
+            let _ = g.notify("Countermeasures: CHAFF!");
         }
         f.prev_mod_actions = now_a;
 
@@ -714,6 +782,46 @@ fn test_tick(g: &Game<'_>, f: &mut Flyer, craft: Option<Craft>) {
                     "ceiling" => {
                         let _ = systems::set_root_ceiling(on);
                     }
+                    "glim" => systems::set_glim_override(on),
+                    "overg_break" => {
+                        f.cfg.sys_overg_break = on;
+                        systems::apply_config(f.cfg.sys_config());
+                    }
+                    "overg_secs" => {
+                        if let Ok(v) = val.parse::<u8>() {
+                            f.cfg.sys_overg_secs = v.clamp(5, 50);
+                            systems::apply_config(f.cfg.sys_config());
+                        }
+                    }
+                    "overg_force" => systems::force_overg_test(on),
+                    "flares" => {
+                        if on {
+                            let _ = systems::deploy_flares(g.now_ms());
+                        }
+                    }
+                    "chaff" => {
+                        if on {
+                            let _ = systems::deploy_chaff(g.now_ms());
+                        }
+                    }
+                    "heli_gov_off" => systems::set_heli_gov_off(on),
+                    "heli_rpm" => {
+                        if let Ok(v) = val.parse::<u8>() {
+                            let _ = systems::set_heli_rpm_pct(v);
+                        }
+                    }
+                    "heli_tail_cut" => systems::set_heli_tail_cut(on),
+                    "heli_tail_auth" => {
+                        if let Ok(v) = val.parse::<u8>() {
+                            f.cfg.sys_heli_tail_auth = v.min(200);
+                            systems::apply_config(f.cfg.sys_config());
+                        }
+                    }
+                    "cold_start" => {
+                        f.cfg.sys_cold_start = on;
+                        systems::apply_config(f.cfg.sys_config());
+                    }
+                    "engine_master" => systems::set_engine_master_off(!on, false),
                     _ => {}
                 }
             }

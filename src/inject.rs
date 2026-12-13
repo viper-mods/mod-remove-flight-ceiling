@@ -44,12 +44,16 @@ pub const ID_PLANE_YAW_LEFT: u16 = 184;
 pub const ID_PLANE_YAW_RIGHT: u16 = 185;
 pub const ID_PLANE_ROLL: u16 = 221;
 pub const ID_PLANE_PITCH: u16 = 227;
+/// Ground vehicle steering (`joaat("INPUT_VEH_MOVE_LR")`), used to feed HOTAS Yaw into
+/// plane nosewheel ground-taxi steering while on the runway.
+pub const ID_VEH_MOVE_LR: u16 = 154;
 
 /// The injected actions, by slot:
 /// - `0..6`: `INPUT_VEH_FLY_*` (helicopters + plane fallback in `0x1417FDC50`)
 /// - `6..12`: `INPUT_VEH_PLANE_*` (planes: primary `CPlane` input path)
-/// Slots from `12` up are free for the test hook when enabled.
-pub const SLOT_IDS: [u16; 12] = [
+/// - `12`: `INPUT_VEH_MOVE_LR` (plane ground-taxi nosewheel steering from HOTAS Yaw)
+/// Slots from `13` up are free for the test hook when enabled.
+pub const SLOT_IDS: [u16; 13] = [
     ID_ROLL,
     ID_PITCH,
     ID_YAW_LEFT,
@@ -62,6 +66,7 @@ pub const SLOT_IDS: [u16; 12] = [
     ID_PLANE_YAW_RIGHT,
     ID_PLANE_THROTTLE_UP,
     ID_PLANE_THROTTLE_DOWN,
+    ID_VEH_MOVE_LR,
 ];
 #[cfg(feature = "test-hook")]
 pub const SLOTS: usize = 72;
@@ -148,10 +153,10 @@ pub fn active() -> (bool, bool) {
 /// How often each slot's action was read since the last call, how many of those reads got the
 /// HOTAS value, and how many pad updates got HOTAS buttons (for the log).
 #[cfg(feature = "test-hook")]
-pub fn take_counts() -> ([u32; 12], [u32; 12], u32) {
-    let mut h = [0; 12];
-    let mut s = [0; 12];
-    for i in 0..12 {
+pub fn take_counts() -> ([u32; 13], [u32; 13], u32) {
+    let mut h = [0; 13];
+    let mut s = [0; 13];
+    for i in 0..13 {
         h[i] = HITS[i].swap(0, Relaxed);
         s[i] = SWAPS[i].swap(0, Relaxed);
     }

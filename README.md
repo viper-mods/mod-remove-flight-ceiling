@@ -2,15 +2,20 @@
 
 Everything for flying in one menu (F10, rebindable):
 
-- **Flight Ceiling & Altitude HUD**: patches GTA VI's root player flight ceiling (`700 m` ->
-  `100,000 m`), keeps engines from stalling or taking damage up high, optionally mutes stall
-  alarms, boosts climb, and shows a live MSL / AGL / vertical-speed readout with active flight
-  system tags (`AB`, `MACH`, `BRK`, `FLP`, `REV`, `ENG`).
+- **Flight Ceiling & Altitude HUD**: cleanly bypasses GTA VI's 700 m player ceiling, 2,450 m
+  fallback ceiling, and zone ceilings for your aircraft, keeps engines from stalling or taking
+  damage up high, optionally mutes stall alarms, boosts climb, and shows a live MSL / AGL /
+  vertical-speed / G-load readout with active flight system tags (`GLIM-OVR`, `AB`, `MACH`, `BRK`,
+  `FLP`, `REV`, `ENG`, `RPM`, `TAIL-OUT`, `RWR!`, `FLARE`, `CHAFF`, `ENG-OFF`).
 - **Flight Systems**: 2-stage fighter afterburner switch (Dry MIL vs Wet AB), transonic Mach shock
   vapor cone & sonic boom, dedicated animated airbrake, staged/analog flaps (`0 / 33 / 66 / 100%`),
-  multi-engine split throttle differential thrust, individual Engine 1–4 shutoffs, and airliner
-  thrust reversers — all configurable in-game (`F10 > Flight Systems`) or in the Launcher UI and
-  mappable to HOTAS axes & buttons.
+  multi-engine split throttle differential thrust, individual Engine 1–4 shutoffs, airliner thrust
+  reversers, F-18 G-Limiter Override paddle, optional Airframe Over-G structural breakup, homing-
+  missile-defeating IR Flares & Chaff with RWR alert, helicopter direct Rotor RPM / governor,
+  tail-rotor authority & failure practice, Engine Master + Manual Cold Start, plane ground-taxi
+  nosewheel steering via HOTAS Yaw, and live DualSense turbulence/G-load/afterburner/Mach haptics
+  bridge (`DualSense Options v0.3.9+`) — all configurable in-game (`F10 > Flight Systems`) or in
+  the collapsible Launcher UI and mappable to HOTAS axes & buttons.
 - **My Hangar**: register aircraft as yours and save parking spots (airstrips, the airport,
   helipads). Each owned aircraft waits on its spot across restarts.
 - **HOTAS**: fly planes and helicopters with a joystick and throttle (Saitek/Logitech X-56 Rhino

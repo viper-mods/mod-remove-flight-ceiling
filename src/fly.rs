@@ -35,9 +35,10 @@ pub enum Func {
     ThrottleRight = 6,
     Airbrake = 7,
     Flaps = 8,
+    RotorRpm = 9,
 }
 
-pub const FUNCS: [Func; 9] = [
+pub const FUNCS: [Func; 10] = [
     Func::Roll,
     Func::Pitch,
     Func::Yaw,
@@ -47,6 +48,7 @@ pub const FUNCS: [Func; 9] = [
     Func::CamY,
     Func::Airbrake,
     Func::Flaps,
+    Func::RotorRpm,
 ];
 
 impl Func {
@@ -61,6 +63,7 @@ impl Func {
             Func::ThrottleRight => "Throttle Right",
             Func::Airbrake => "Airbrake Axis",
             Func::Flaps => "Flaps Axis",
+            Func::RotorRpm => "Heli Rotor RPM",
         }
     }
     pub fn key(self) -> &'static str {
@@ -74,11 +77,15 @@ impl Func {
             Func::ThrottleRight => "throttle_right",
             Func::Airbrake => "airbrake",
             Func::Flaps => "flaps",
+            Func::RotorRpm => "rotor_rpm",
         }
     }
     /// Whether this axis is a 0..1 lever (not centred around 0).
     pub fn is_lever(self) -> bool {
-        matches!(self, Func::Throttle | Func::ThrottleRight | Func::Airbrake | Func::Flaps)
+        matches!(
+            self,
+            Func::Throttle | Func::ThrottleRight | Func::Airbrake | Func::Flaps | Func::RotorRpm
+        )
     }
 }
 
@@ -95,15 +102,27 @@ pub enum ModAction {
     Eng2 = 7,
     Eng3 = 8,
     Eng4 = 9,
+    GlimOverride = 10,
+    Flares = 11,
+    Chaff = 12,
+    HeliGov = 13,
+    HeliTailCut = 14,
+    EngineMaster = 15,
 }
 
-pub const MOD_ACTIONS: [ModAction; 10] = [
+pub const MOD_ACTIONS: [ModAction; 16] = [
     ModAction::CamFollow,
+    ModAction::EngineMaster,
     ModAction::Afterburner,
     ModAction::Airbrake,
     ModAction::FlapsDown,
     ModAction::FlapsUp,
     ModAction::RevThrust,
+    ModAction::GlimOverride,
+    ModAction::Flares,
+    ModAction::Chaff,
+    ModAction::HeliGov,
+    ModAction::HeliTailCut,
     ModAction::Eng1,
     ModAction::Eng2,
     ModAction::Eng3,
@@ -123,6 +142,12 @@ impl ModAction {
             ModAction::Eng2 => "Engine 2 Shutoff",
             ModAction::Eng3 => "Engine 3 Shutoff",
             ModAction::Eng4 => "Engine 4 Shutoff",
+            ModAction::GlimOverride => "G-Limiter Override",
+            ModAction::Flares => "Deploy IR Flares",
+            ModAction::Chaff => "Deploy Chaff",
+            ModAction::HeliGov => "Heli Rotor Governor",
+            ModAction::HeliTailCut => "Cut Tail Rotor",
+            ModAction::EngineMaster => "Engine Master Switch",
         }
     }
     pub fn key(self) -> &'static str {
@@ -137,6 +162,12 @@ impl ModAction {
             ModAction::Eng2 => "eng2",
             ModAction::Eng3 => "eng3",
             ModAction::Eng4 => "eng4",
+            ModAction::GlimOverride => "glim_override",
+            ModAction::Flares => "flares",
+            ModAction::Chaff => "chaff",
+            ModAction::HeliGov => "heli_gov",
+            ModAction::HeliTailCut => "heli_tail_cut",
+            ModAction::EngineMaster => "engine_master",
         }
     }
     pub fn hint(self) -> &'static str {
@@ -151,6 +182,12 @@ impl ModAction {
             ModAction::Eng2 => "Shuts down or restarts Engine 2 individually",
             ModAction::Eng3 => "Shuts down or restarts Engine 3 individually",
             ModAction::Eng4 => "Shuts down or restarts Engine 4 individually",
+            ModAction::GlimOverride => "F-18 stick paddle: disables FBW & rate limiters (hold or toggle)",
+            ModAction::Flares => "Launches IR flares salvo & seduces incoming homing missiles",
+            ModAction::Chaff => "Launches chaff burst & breaks homing missile radar lock",
+            ModAction::HeliGov => "Toggles helicopter Rotor Governor (Auto vs Manual Rotor RPM)",
+            ModAction::HeliTailCut => "Cuts/restores helicopter tail rotor for spinout/autorotation practice",
+            ModAction::EngineMaster => "Turns helicopter/plane engines ON or OFF (pairs with Manual Cold Start)",
         }
     }
     pub fn bit(self) -> u16 {
@@ -323,38 +360,38 @@ pub struct AxisCfg {
 pub struct Config {
     /// "Fly with HOTAS": the whole feature.
     pub enabled: bool,
-    pub axes: [AxisCfg; 9],
+    pub axes: [AxisCfg; 10],
     /// The HOTAS button on each [`PAD_TARGETS`] entry.
     pub buttons: [Option<BtnSrc>; 16],
-    /// The HOTAS button on each [`MOD_ACTIONS`] entry (Follow Camera, Afterburner, Airbrake, Flaps,
-    /// Thrust Reversers, Engine 1-4 Shutoffs).
-    pub mod_buttons: [Option<BtnSrc>; 10],
+    /// The HOTAS button on each [`MOD_ACTIONS`] entry.
+    pub mod_buttons: [Option<BtnSrc>; 16],
     /// Helicopter throttle: the lever's middle holds altitude (on) or the lever is 0..100% climb
     /// power like a plane's (off).
     pub heli_centre: bool,
-    /// X-56 split throttle levers (Left = X / 0x30, Right = Y / 0x31): when true (locked together),
-    /// both levers act as a single combined throttle axis; when false, Left + Right bind independently
-    /// and drive multi-engine differential thrust!
+    /// X-56 split throttle levers (Left = X / 0x30, Right = Y / 0x31).
     pub throttle_combined: bool,
-    /// Follow Camera (Auto-Recenter): when true, releasing the camera orbit thumb stick smoothly
-    /// recenters the camera behind the aircraft; when false, the camera holds where you looked.
+    /// Follow Camera (Auto-Recenter).
     pub cam_follow: bool,
     // --- Flight Systems (v0.6.0) ---
-    /// 2-Stage Fighter Afterburner Switch: off = vanilla jet thrust/plume; on = Dry MIL (~80%, no flame)
-    /// until the Afterburner switch is engaged (>50% throttle -> Wet AB boost + forced flame).
     pub sys_ab_switch: bool,
-    /// Afterburner button mode: false = toggle, true = hold.
     pub sys_ab_hold: bool,
-    /// Wet Afterburner thrust boost percentage (115..=165, default 145).
     pub sys_ab_boost: u8,
-    /// Mach shock vapor cone & sonic boom on jets when crossing `sys_mach_speed`.
     pub sys_mach_cone: bool,
-    /// Transonic Mach cone threshold in m/s (65..=340, default 95 m/s for GTA VI jet scale).
     pub sys_mach_speed: u16,
-    /// Airbrake button mode: false = toggle, true = hold.
     pub sys_airbrake_hold: bool,
-    /// Thrust Reverser button mode: false = toggle, true = hold.
     pub sys_rev_hold: bool,
+    // --- Flight Systems Phase 2 (v0.6.1) ---
+    pub sys_glim_hold: bool,
+    pub sys_overg_break: bool,
+    pub sys_overg_limit: u8,
+    pub sys_overg_secs: u8,
+    pub sys_heli_gov_off: bool,
+    pub sys_heli_tail_auth: u8,
+    pub sys_cm_all_aircraft: bool,
+    pub sys_cm_salvo: u8,
+    pub sys_cm_cooldown: u16,
+    pub sys_ds_haptics: bool,
+    pub sys_cold_start: bool,
 }
 
 pub const K_ENABLED: &str = "hotas.fly";
@@ -368,6 +405,17 @@ pub const K_SYS_MACH_CONE: &str = "sys.mach_cone";
 pub const K_SYS_MACH_SPEED: &str = "sys.mach_speed";
 pub const K_SYS_AIRBRAKE_HOLD: &str = "sys.airbrake_hold";
 pub const K_SYS_REV_HOLD: &str = "sys.rev_hold";
+pub const K_SYS_GLIM_HOLD: &str = "sys.glim_hold";
+pub const K_SYS_OVERG_BREAK: &str = "sys.overg_break";
+pub const K_SYS_OVERG_LIMIT: &str = "sys.overg_limit";
+pub const K_SYS_OVERG_SECS: &str = "sys.overg_secs";
+pub const K_SYS_HELI_GOV_OFF: &str = "sys.heli_gov_off";
+pub const K_SYS_HELI_TAIL_AUTH: &str = "sys.heli_tail_auth";
+pub const K_SYS_CM_ALL: &str = "sys.cm_all_aircraft";
+pub const K_SYS_CM_SALVO: &str = "sys.cm_salvo";
+pub const K_SYS_CM_COOLDOWN: &str = "sys.cm_cooldown";
+pub const K_SYS_DS_HAPTICS: &str = "sys.ds_haptics";
+pub const K_SYS_COLD_START: &str = "sys.cold_start";
 pub const K_UI_REV: &str = "hotas.ui_rev";
 /// Test hook (off unless built with `--features test-hook` and set in store.txt): synthetic device
 /// values from `hotas_test.txt`.
@@ -378,6 +426,12 @@ pub const K_TEST: &str = "hotas.test";
 pub const AB_BOOST_STEPS: [u8; 5] = [120, 135, 145, 155, 165];
 /// Mach cone speed steps the in-game menu cycles through (m/s).
 pub const MACH_SPEED_STEPS: [u16; 7] = [80, 95, 110, 130, 160, 220, 300];
+/// Over-G threshold steps in tenths of G (6.0G .. 14.0G).
+pub const OVERG_LIMIT_STEPS: [u8; 6] = [60, 75, 90, 105, 120, 140];
+/// Over-G sustained duration steps in tenths of a second (0.5s .. 5.0s).
+pub const OVERG_SECS_STEPS: [u8; 6] = [5, 10, 20, 30, 40, 50];
+/// Tail-rotor authority steps (percent).
+pub const TAIL_AUTH_STEPS: [u8; 6] = [50, 75, 100, 125, 150, 200];
 
 impl Config {
     /// Converts the Flight Systems portion into [`crate::systems::SysConfig`].
@@ -390,12 +444,20 @@ impl Config {
             mach_speed_ms: self.sys_mach_speed,
             airbrake_hold: self.sys_airbrake_hold,
             rev_thrust_hold: self.sys_rev_hold,
+            glim_hold: self.sys_glim_hold,
+            overg_break: self.sys_overg_break,
+            overg_limit_tenths: self.sys_overg_limit,
+            overg_secs_tenths: self.sys_overg_secs,
+            heli_gov_off: self.sys_heli_gov_off,
+            heli_tail_auth_pct: self.sys_heli_tail_auth,
+            cm_all_aircraft: self.sys_cm_all_aircraft,
+            cm_salvo: self.sys_cm_salvo,
+            cm_cooldown_ms: self.sys_cm_cooldown,
+            ds_haptics: self.sys_ds_haptics,
+            cold_start: self.sys_cold_start,
         }
     }
 
-    /// The X-56 out of the box (switched off): stick X/Y roll and pitch, twist yaw, the left throttle lever
-    /// (HID X) primary/left throttle, right lever (HID Y) split right throttle, stick side thumb mini-stick
-    /// (Rx/Ry) camera orbit, the stick's trigger on RB (fire weapons in GTA VI aircraft) and hat on the D-pad.
     pub fn x56_default() -> Self {
         let stick = |page, usage| Some(AxisSrc { vid: X56_VID, pid: X56_STICK, page, usage });
         let thr = |usage| Some(AxisSrc { vid: X56_VID, pid: X56_THROTTLE, page: hid::PAGE_GENERIC, usage });
@@ -405,27 +467,21 @@ impl Config {
             buttons[i] = default_button(t.key);
         }
         Config {
-            // Off until the player turns it on: it hooks the game's control reads and keeps the
-            // HID devices open.
             enabled: false,
             axes: [
                 axis(stick(hid::PAGE_GENERIC, 0x30), false, 4, 1),
                 axis(stick(hid::PAGE_GENERIC, 0x31), false, 4, 1),
                 axis(stick(hid::PAGE_GENERIC, 0x35), false, 8, 1),
-                // The X-56 throttle reads its lowest value pushed fully forward (DirectInput
-                // convention), so it is inverted: forward = full power.
                 axis(thr(0x30), true, 4, 0),
-                // Side thumb mini-stick on the X-56 Stick: Camera Orbit X (Rx) and Y (Ry).
                 axis(stick(hid::PAGE_GENERIC, 0x33), false, 8, 1),
                 axis(stick(hid::PAGE_GENERIC, 0x34), false, 8, 1),
-                // Right throttle lever (HID Y / 0x31) for Split Throttle multi-engine planes.
                 axis(thr(0x31), true, 4, 0),
-                // Optional analog Airbrake & Flaps axes (unbound by default).
+                axis(None, false, 4, 0),
                 axis(None, false, 4, 0),
                 axis(None, false, 4, 0),
             ],
             buttons,
-            mod_buttons: [None; 10],
+            mod_buttons: [None; 16],
             heli_centre: true,
             throttle_combined: true,
             cam_follow: true,
@@ -436,6 +492,17 @@ impl Config {
             sys_mach_speed: 95,
             sys_airbrake_hold: false,
             sys_rev_hold: false,
+            sys_glim_hold: true,
+            sys_overg_break: false,
+            sys_overg_limit: 90,
+            sys_overg_secs: 20,
+            sys_heli_gov_off: false,
+            sys_heli_tail_auth: 100,
+            sys_cm_all_aircraft: true,
+            sys_cm_salvo: 3,
+            sys_cm_cooldown: 1500,
+            sys_ds_haptics: true,
+            sys_cold_start: false,
         }
     }
 
@@ -444,73 +511,46 @@ impl Config {
         let b = |k: &str| get(k).and_then(|v| v.trim().parse::<bool>().ok());
         let n = |k: &str| get(k).and_then(|v| v.trim().parse::<u8>().ok());
         let n16 = |k: &str| get(k).and_then(|v| v.trim().parse::<u16>().ok());
-        if let Some(v) = b(K_ENABLED) {
-            c.enabled = v;
-        }
-        if let Some(v) = b(K_HELI_CENTRE) {
-            c.heli_centre = v;
-        }
-        if let Some(v) = b(K_THROTTLE_COMBINED) {
-            c.throttle_combined = v;
-        }
-        if let Some(v) = b(K_CAM_FOLLOW) {
-            c.cam_follow = v;
-        }
-        if let Some(v) = b(K_SYS_AB_SWITCH) {
-            c.sys_ab_switch = v;
-        }
-        if let Some(v) = b(K_SYS_AB_HOLD) {
-            c.sys_ab_hold = v;
-        }
-        if let Some(v) = n(K_SYS_AB_BOOST) {
-            c.sys_ab_boost = v.clamp(115, 165);
-        }
-        if let Some(v) = b(K_SYS_MACH_CONE) {
-            c.sys_mach_cone = v;
-        }
-        if let Some(v) = n16(K_SYS_MACH_SPEED) {
-            c.sys_mach_speed = v.clamp(65, 340);
-        }
-        if let Some(v) = b(K_SYS_AIRBRAKE_HOLD) {
-            c.sys_airbrake_hold = v;
-        }
-        if let Some(v) = b(K_SYS_REV_HOLD) {
-            c.sys_rev_hold = v;
-        }
+        if let Some(v) = b(K_ENABLED) { c.enabled = v; }
+        if let Some(v) = b(K_HELI_CENTRE) { c.heli_centre = v; }
+        if let Some(v) = b(K_THROTTLE_COMBINED) { c.throttle_combined = v; }
+        if let Some(v) = b(K_CAM_FOLLOW) { c.cam_follow = v; }
+        if let Some(v) = b(K_SYS_AB_SWITCH) { c.sys_ab_switch = v; }
+        if let Some(v) = b(K_SYS_AB_HOLD) { c.sys_ab_hold = v; }
+        if let Some(v) = n(K_SYS_AB_BOOST) { c.sys_ab_boost = v.clamp(115, 165); }
+        if let Some(v) = b(K_SYS_MACH_CONE) { c.sys_mach_cone = v; }
+        if let Some(v) = n16(K_SYS_MACH_SPEED) { c.sys_mach_speed = v.clamp(65, 340); }
+        if let Some(v) = b(K_SYS_AIRBRAKE_HOLD) { c.sys_airbrake_hold = v; }
+        if let Some(v) = b(K_SYS_REV_HOLD) { c.sys_rev_hold = v; }
+        if let Some(v) = b(K_SYS_GLIM_HOLD) { c.sys_glim_hold = v; }
+        if let Some(v) = b(K_SYS_OVERG_BREAK) { c.sys_overg_break = v; }
+        if let Some(v) = n(K_SYS_OVERG_LIMIT) { c.sys_overg_limit = v.clamp(60, 140); }
+        if let Some(v) = n(K_SYS_OVERG_SECS) { c.sys_overg_secs = v.clamp(5, 50); }
+        if let Some(v) = b(K_SYS_HELI_GOV_OFF) { c.sys_heli_gov_off = v; }
+        if let Some(v) = n(K_SYS_HELI_TAIL_AUTH) { c.sys_heli_tail_auth = v.min(200); }
+        if let Some(v) = b(K_SYS_CM_ALL) { c.sys_cm_all_aircraft = v; }
+        if let Some(v) = n(K_SYS_CM_SALVO) { c.sys_cm_salvo = v.clamp(1, 6); }
+        if let Some(v) = n16(K_SYS_CM_COOLDOWN) { c.sys_cm_cooldown = v.clamp(500, 5000); }
+        if let Some(v) = b(K_SYS_DS_HAPTICS) { c.sys_ds_haptics = v; }
+        if let Some(v) = b(K_SYS_COLD_START) { c.sys_cold_start = v; }
         for f in FUNCS {
             let a = &mut c.axes[f as usize];
             let k = f.key();
-            if let Some(s) = get(&format!("hotas.axis.{k}")) {
-                a.src = AxisSrc::decode(&s);
-            }
-            if let Some(v) = b(&format!("hotas.axis.{k}.invert")) {
-                a.invert = v;
-            }
-            if let Some(v) = n(&format!("hotas.axis.{k}.deadzone")) {
-                a.deadzone = v.min(50);
-            }
-            if let Some(v) = n(&format!("hotas.axis.{k}.curve")) {
-                a.curve = v.min(CURVES.len() as u8 - 1);
-            }
-            if let Some(v) = n(&format!("hotas.axis.{k}.sens")) {
-                a.sens = v.clamp(10, 250);
-            }
+            if let Some(s) = get(&format!("hotas.axis.{k}")) { a.src = AxisSrc::decode(&s); }
+            if let Some(v) = b(&format!("hotas.axis.{k}.invert")) { a.invert = v; }
+            if let Some(v) = n(&format!("hotas.axis.{k}.deadzone")) { a.deadzone = v.min(50); }
+            if let Some(v) = n(&format!("hotas.axis.{k}.curve")) { a.curve = v.min(CURVES.len() as u8 - 1); }
+            if let Some(v) = n(&format!("hotas.axis.{k}.sens")) { a.sens = v.clamp(10, 250); }
         }
         for (i, t) in PAD_TARGETS.iter().enumerate() {
-            if let Some(s) = get(&format!("hotas.btn.{}", t.key)) {
-                c.buttons[i] = BtnSrc::decode(&s);
-            }
+            if let Some(s) = get(&format!("hotas.btn.{}", t.key)) { c.buttons[i] = BtnSrc::decode(&s); }
         }
         for a in MOD_ACTIONS {
-            if let Some(s) = get(&format!("hotas.btn.{}", a.key())) {
-                c.mod_buttons[a as usize] = BtnSrc::decode(&s);
-            }
+            if let Some(s) = get(&format!("hotas.btn.{}", a.key())) { c.mod_buttons[a as usize] = BtnSrc::decode(&s); }
         }
         c
     }
 
-    /// Every setting as store key / value (unbound axes and buttons as `none`, so a cleared
-    /// default stays cleared).
     pub fn entries(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         out.push((String::from(K_ENABLED), format!("{}", self.enabled)));
@@ -524,6 +564,17 @@ impl Config {
         out.push((String::from(K_SYS_MACH_SPEED), format!("{}", self.sys_mach_speed)));
         out.push((String::from(K_SYS_AIRBRAKE_HOLD), format!("{}", self.sys_airbrake_hold)));
         out.push((String::from(K_SYS_REV_HOLD), format!("{}", self.sys_rev_hold)));
+        out.push((String::from(K_SYS_GLIM_HOLD), format!("{}", self.sys_glim_hold)));
+        out.push((String::from(K_SYS_OVERG_BREAK), format!("{}", self.sys_overg_break)));
+        out.push((String::from(K_SYS_OVERG_LIMIT), format!("{}", self.sys_overg_limit)));
+        out.push((String::from(K_SYS_OVERG_SECS), format!("{}", self.sys_overg_secs)));
+        out.push((String::from(K_SYS_HELI_GOV_OFF), format!("{}", self.sys_heli_gov_off)));
+        out.push((String::from(K_SYS_HELI_TAIL_AUTH), format!("{}", self.sys_heli_tail_auth)));
+        out.push((String::from(K_SYS_CM_ALL), format!("{}", self.sys_cm_all_aircraft)));
+        out.push((String::from(K_SYS_CM_SALVO), format!("{}", self.sys_cm_salvo)));
+        out.push((String::from(K_SYS_CM_COOLDOWN), format!("{}", self.sys_cm_cooldown)));
+        out.push((String::from(K_SYS_DS_HAPTICS), format!("{}", self.sys_ds_haptics)));
+        out.push((String::from(K_SYS_COLD_START), format!("{}", self.sys_cold_start)));
         for f in FUNCS {
             let a = &self.axes[f as usize];
             let k = f.key();
@@ -545,90 +596,77 @@ impl Config {
         out
     }
 
-    /// Applies flat `[mod]` keys from `viper_remove_flight_ceiling.toml` (written by the launcher
-    /// custom UI: `hotas_fly`, `sys_ab_switch`, `hotas_axis_<k>`, `hotas_btn_<k>`, ...).
     pub fn apply_launcher_overrides(&mut self, get: impl Fn(&str) -> Option<String>) {
         let b = |k: &str| get(k).and_then(|v| v.trim().parse::<bool>().ok());
         let n = |k: &str| get(k).and_then(|v| v.trim().parse::<u8>().ok());
         let n16 = |k: &str| get(k).and_then(|v| v.trim().parse::<u16>().ok());
-        if let Some(v) = b("hotas_fly") {
-            self.enabled = v;
-        }
-        if let Some(v) = b("hotas_heli_centre") {
-            self.heli_centre = v;
-        }
-        if let Some(v) = b("hotas_throttle_combined") {
-            self.throttle_combined = v;
-        }
-        if let Some(v) = b("hotas_cam_follow") {
-            self.cam_follow = v;
-        }
-        if let Some(v) = b("sys_ab_switch") {
-            self.sys_ab_switch = v;
-        }
-        if let Some(v) = b("sys_ab_hold") {
-            self.sys_ab_hold = v;
-        }
-        if let Some(v) = n("sys_ab_boost") {
-            self.sys_ab_boost = v.clamp(115, 165);
-        }
-        if let Some(v) = b("sys_mach_cone") {
-            self.sys_mach_cone = v;
-        }
-        if let Some(v) = n16("sys_mach_speed") {
-            self.sys_mach_speed = v.clamp(65, 340);
-        }
-        if let Some(v) = b("sys_airbrake_hold") {
-            self.sys_airbrake_hold = v;
-        }
-        if let Some(v) = b("sys_rev_hold") {
-            self.sys_rev_hold = v;
-        }
+        if let Some(v) = b("hotas_fly") { self.enabled = v; }
+        if let Some(v) = b("hotas_heli_centre") { self.heli_centre = v; }
+        if let Some(v) = b("hotas_throttle_combined") { self.throttle_combined = v; }
+        if let Some(v) = b("hotas_cam_follow") { self.cam_follow = v; }
+        if let Some(v) = b("sys_ab_switch") { self.sys_ab_switch = v; }
+        if let Some(v) = b("sys_ab_hold") { self.sys_ab_hold = v; }
+        if let Some(v) = n("sys_ab_boost") { self.sys_ab_boost = v.clamp(115, 165); }
+        if let Some(v) = b("sys_mach_cone") { self.sys_mach_cone = v; }
+        if let Some(v) = n16("sys_mach_speed") { self.sys_mach_speed = v.clamp(65, 340); }
+        if let Some(v) = b("sys_airbrake_hold") { self.sys_airbrake_hold = v; }
+        if let Some(v) = b("sys_rev_hold") { self.sys_rev_hold = v; }
+        if let Some(v) = b("sys_glim_hold") { self.sys_glim_hold = v; }
+        if let Some(v) = b("sys_overg_break") { self.sys_overg_break = v; }
+        if let Some(v) = n("sys_overg_limit") { self.sys_overg_limit = v.clamp(60, 140); }
+        if let Some(v) = n("sys_overg_secs") { self.sys_overg_secs = v.clamp(5, 50); }
+        if let Some(v) = b("sys_heli_gov_off") { self.sys_heli_gov_off = v; }
+        if let Some(v) = n("sys_heli_tail_auth") { self.sys_heli_tail_auth = v.min(200); }
+        if let Some(v) = b("sys_cm_all_aircraft") { self.sys_cm_all_aircraft = v; }
+        if let Some(v) = n("sys_cm_salvo") { self.sys_cm_salvo = v.clamp(1, 6); }
+        if let Some(v) = n16("sys_cm_cooldown") { self.sys_cm_cooldown = v.clamp(500, 5000); }
+        if let Some(v) = b("sys_ds_haptics") { self.sys_ds_haptics = v; }
+        if let Some(v) = b("sys_cold_start") { self.sys_cold_start = v; }
         for f in FUNCS {
             let a = &mut self.axes[f as usize];
             let k = f.key();
-            if let Some(s) = get(&format!("hotas_axis_{k}")) {
-                a.src = AxisSrc::decode(&s);
-            }
-            if let Some(v) = b(&format!("hotas_axis_{k}_invert")) {
-                a.invert = v;
-            }
-            if let Some(v) = n(&format!("hotas_axis_{k}_deadzone")) {
-                a.deadzone = v.min(50);
-            }
-            if let Some(v) = n(&format!("hotas_axis_{k}_curve")) {
-                a.curve = v.min(CURVES.len() as u8 - 1);
-            }
-            if let Some(v) = n(&format!("hotas_axis_{k}_sens")) {
-                a.sens = v.clamp(10, 250);
-            }
+            if let Some(s) = get(&format!("hotas_axis_{k}")) { a.src = AxisSrc::decode(&s); }
+            if let Some(v) = b(&format!("hotas_axis_{k}_invert")) { a.invert = v; }
+            if let Some(v) = n(&format!("hotas_axis_{k}_deadzone")) { a.deadzone = v.min(50); }
+            if let Some(v) = n(&format!("hotas_axis_{k}_curve")) { a.curve = v.min(CURVES.len() as u8 - 1); }
+            if let Some(v) = n(&format!("hotas_axis_{k}_sens")) { a.sens = v.clamp(10, 250); }
         }
         for (i, t) in PAD_TARGETS.iter().enumerate() {
-            if let Some(s) = get(&format!("hotas_btn_{}", t.key)) {
-                self.buttons[i] = BtnSrc::decode(&s);
-            }
+            if let Some(s) = get(&format!("hotas_btn_{}", t.key)) { self.buttons[i] = BtnSrc::decode(&s); }
         }
         for a in MOD_ACTIONS {
-            if let Some(s) = get(&format!("hotas_btn_{}", a.key())) {
-                self.mod_buttons[a as usize] = BtnSrc::decode(&s);
-            }
+            if let Some(s) = get(&format!("hotas_btn_{}", a.key())) { self.mod_buttons[a as usize] = BtnSrc::decode(&s); }
         }
     }
 
-    /// All flat `[mod]` key names read from `viper_remove_flight_ceiling.toml`.
     pub fn launcher_keys() -> Vec<String> {
         let mut out = Vec::new();
-        out.push(String::from("hotas_fly"));
-        out.push(String::from("hotas_heli_centre"));
-        out.push(String::from("hotas_throttle_combined"));
-        out.push(String::from("hotas_cam_follow"));
-        out.push(String::from("sys_ab_switch"));
-        out.push(String::from("sys_ab_hold"));
-        out.push(String::from("sys_ab_boost"));
-        out.push(String::from("sys_mach_cone"));
-        out.push(String::from("sys_mach_speed"));
-        out.push(String::from("sys_airbrake_hold"));
-        out.push(String::from("sys_rev_hold"));
+        for k in [
+            "hotas_fly",
+            "hotas_heli_centre",
+            "hotas_throttle_combined",
+            "hotas_cam_follow",
+            "sys_ab_switch",
+            "sys_ab_hold",
+            "sys_ab_boost",
+            "sys_mach_cone",
+            "sys_mach_speed",
+            "sys_airbrake_hold",
+            "sys_rev_hold",
+            "sys_glim_hold",
+            "sys_overg_break",
+            "sys_overg_limit",
+            "sys_overg_secs",
+            "sys_heli_gov_off",
+            "sys_heli_tail_auth",
+            "sys_cm_all_aircraft",
+            "sys_cm_salvo",
+            "sys_cm_cooldown",
+            "sys_ds_haptics",
+            "sys_cold_start",
+        ] {
+            out.push(String::from(k));
+        }
         for f in FUNCS {
             let k = f.key();
             out.push(format!("hotas_axis_{k}"));
@@ -687,6 +725,7 @@ pub struct Outputs {
     pub cam_y: Option<f32>,
     pub airbrake_axis: Option<f32>,
     pub flaps_axis: Option<f32>,
+    pub rotor_rpm_axis: Option<f32>,
     /// Pad buttons to press (bit = pad index, as [`PadTarget::index`]).
     pub pad: u32,
     /// Mod-action HOTAS buttons currently held (bit = [`ModAction`] discriminant).
@@ -848,6 +887,7 @@ pub fn compute(cfg: &Config, devs: &[Device], craft: Craft) -> Outputs {
     o.cam_y = val(Func::CamY).map(|(v, a)| shape_centred(v, a));
     o.airbrake_axis = val(Func::Airbrake).map(|(v, a)| shape_lever(v, a));
     o.flaps_axis = val(Func::Flaps).map(|(v, a)| shape_lever(v, a));
+    o.rotor_rpm_axis = val(Func::RotorRpm).map(|(v, a)| shape_lever(v, a));
     for (i, t) in PAD_TARGETS.iter().enumerate() {
         if let Some(s) = cfg.buttons[i] {
             if button_down(devs, s) {
@@ -1527,5 +1567,74 @@ mod tests {
         for (k, _) in &toml {
             assert!(keys.iter().any(|x| x == k), "missing launcher key {k}");
         }
+    }
+
+    #[test]
+    fn phase2_launcher_keys_and_actions_round_trip() {
+        let toml = [
+            ("sys_glim_hold", "false"),
+            ("sys_overg_break", "true"),
+            ("sys_overg_limit", "115"),
+            ("sys_overg_secs", "35"),
+            ("sys_heli_gov_off", "true"),
+            ("sys_heli_tail_auth", "140"),
+            ("sys_cm_all_aircraft", "false"),
+            ("sys_cm_salvo", "5"),
+            ("sys_cm_cooldown", "2250"),
+            ("sys_ds_haptics", "false"),
+            ("sys_cold_start", "true"),
+            ("hotas_axis_rotor_rpm", "0738:a221:1:35"),
+            ("hotas_axis_rotor_rpm_invert", "true"),
+            ("hotas_btn_glim_override", "0738:2221:4"),
+            ("hotas_btn_flares", "0738:2221:5"),
+            ("hotas_btn_chaff", "0738:2221:6"),
+            ("hotas_btn_heli_gov", "0738:a221:7"),
+            ("hotas_btn_heli_tail_cut", "0738:a221:8"),
+            ("hotas_btn_engine_master", "0738:a221:9"),
+        ];
+        let mut cfg = Config::x56_default();
+        cfg.apply_launcher_overrides(|k| toml.iter().find(|(kk, _)| *kk == k).map(|(_, v)| String::from(*v)));
+        assert!(!cfg.sys_glim_hold);
+        assert!(cfg.sys_overg_break);
+        assert_eq!(cfg.sys_overg_limit, 115);
+        assert_eq!(cfg.sys_overg_secs, 35);
+        assert!(cfg.sys_heli_gov_off);
+        assert_eq!(cfg.sys_heli_tail_auth, 140);
+        assert!(!cfg.sys_cm_all_aircraft);
+        assert_eq!(cfg.sys_cm_salvo, 5);
+        assert_eq!(cfg.sys_cm_cooldown, 2250);
+        assert!(!cfg.sys_ds_haptics);
+        assert!(cfg.sys_cold_start);
+        assert_eq!(
+            cfg.axes[Func::RotorRpm as usize].src,
+            Some(AxisSrc { vid: X56_VID, pid: X56_THROTTLE, page: 1, usage: 0x35 })
+        );
+        assert!(cfg.axes[Func::RotorRpm as usize].invert);
+        assert_eq!(cfg.mod_buttons[ModAction::GlimOverride as usize], Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 4 }));
+        assert_eq!(cfg.mod_buttons[ModAction::Flares as usize], Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 5 }));
+        assert_eq!(cfg.mod_buttons[ModAction::Chaff as usize], Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 6 }));
+        assert_eq!(cfg.mod_buttons[ModAction::HeliGov as usize], Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 7 }));
+        assert_eq!(cfg.mod_buttons[ModAction::HeliTailCut as usize], Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 8 }));
+        assert_eq!(cfg.mod_buttons[ModAction::EngineMaster as usize], Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 9 }));
+
+        let entries = cfg.entries();
+        let reloaded = Config::load(|k| entries.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone()));
+        assert_eq!(reloaded, cfg);
+
+        let keys = Config::launcher_keys();
+        for (k, _) in &toml {
+            assert!(keys.iter().any(|x| x == k), "missing launcher key {k}");
+        }
+
+        // Verify compute() delivers rotor_rpm_axis and new mod_actions cleanly.
+        let mut devs = x56_devices();
+        let bad = apply_test_file(&mut devs, "0738:a221 Rz 64\n0738:2221 button 4\n0738:2221 button 5\n0738:a221 button 8");
+        assert!(bad.is_empty(), "bad lines: {bad:?}");
+        let o = compute(&cfg, &devs, Craft::Heli);
+        assert!(o.rotor_rpm_axis.unwrap_or(0.0) > 0.7); // inverted raw 64/255 (~-0.5 -> +0.5 -> ~0.75)
+        assert!(o.action_down(ModAction::GlimOverride));
+        assert!(o.action_down(ModAction::Flares));
+        assert!(!o.action_down(ModAction::Chaff));
+        assert!(o.action_down(ModAction::HeliTailCut));
     }
 }
