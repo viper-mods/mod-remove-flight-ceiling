@@ -28,8 +28,14 @@ use crate::fly::{self, Config, Craft, Outputs};
 use crate::{hid, inject};
 
 const POLL_FLYING_MS: u32 = 4;
-const POLL_IDLE_MS: u32 = 50;
+const POLL_IDLE_MS: u32 = 16;
 const TICK_MS: u64 = 100;
+/// Delay (ms) after releasing the camera orbit thumb stick before Follow Camera recenters.
+const CAM_RECENTER_DELAY_MS: u64 = 350;
+/// Number of 100 ms ticks to smoothly blend the camera back behind the aircraft.
+const CAM_RECENTER_TICKS: u8 = 8;
+/// Smoothing rate passed to `SetGameplayCamRelativeHeading` / `Pitch` (0..1).
+const CAM_RECENTER_SMOOTH: f32 = 0.25;
 
 /// 0 not flying, 1 plane, 2 helicopter.
 static CRAFT: AtomicU8 = AtomicU8::new(0);
@@ -78,8 +84,9 @@ pub fn publish_config(c: &Config) {
 }
 
 /// The last inputs the thread computed, for the menu's live rows.
-static LAST: [AtomicU32; 6] = [const { AtomicU32::new(u32::MAX) }; 6];
+static LAST: [AtomicU32; 8] = [const { AtomicU32::new(u32::MAX) }; 8];
 static LAST_PAD: AtomicU32 = AtomicU32::new(0);
+static LAST_CAM_FOLLOW_BTN: AtomicBool = AtomicBool::new(false);
 
 pub fn last_outputs() -> Outputs {
     let g = |i: usize| {
@@ -93,19 +100,33 @@ pub fn last_outputs() -> Outputs {
         yaw_right: g(3),
         throttle_up: g(4),
         throttle_down: g(5),
+        cam_x: g(6),
+        cam_y: g(7),
         pad: LAST_PAD.load(Relaxed),
+        cam_follow_pressed: LAST_CAM_FOLLOW_BTN.load(Relaxed),
     }
 }
 
 /// Puts one set of inputs where the game's next read finds them.
-fn publish(o: &Outputs) {
+fn publish(o: &Outputs, craft: Option<Craft>) {
     let vals = [o.roll, o.pitch, o.yaw_left, o.yaw_right, o.throttle_up, o.throttle_down];
+    let is_plane = craft == Some(Craft::Plane);
     for (i, v) in vals.iter().enumerate() {
-        inject::set_value(i, *v);
+        let active_v = if craft.is_some() { *v } else { None };
+        inject::set_value(i, active_v);
+        inject::set_value(6 + i, if is_plane { *v } else { None });
         LAST[i].store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
+    }
+    LAST[6].store(o.cam_x.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
+    LAST[7].store(o.cam_y.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
+    if craft.is_some() {
+        inject::set_cam(o.cam_x, o.cam_y);
+    } else {
+        inject::set_cam(None, None);
     }
     inject::set_pad(o.pad);
     LAST_PAD.store(o.pad, Relaxed);
+    LAST_CAM_FOLLOW_BTN.store(o.cam_follow_pressed, Relaxed);
 }
 
 pub fn craft() -> Option<Craft> {
@@ -161,12 +182,19 @@ unsafe extern "system" fn run(_: *mut c_void) -> u32 {
         }
         let devs = hid::poll();
         READS.fetch_add(1, Relaxed);
-        if let (Some(c), Some(craft)) = (cfg.as_ref(), match flying {
-            1 => Some(Craft::Plane),
-            2 => Some(Craft::Heli),
-            _ => None,
-        }) {
-            publish(&fly::compute(c, &devs, craft));
+        if let Some(c) = cfg.as_ref() {
+            let craft = match flying {
+                1 => Some(Craft::Plane),
+                2 => Some(Craft::Heli),
+                _ => None,
+            };
+            match craft {
+                Some(cr) => publish(&fly::compute(c, &devs, cr), Some(cr)),
+                None => {
+                    let on_foot = fly::compute_on_foot(c, &devs);
+                    publish(&Outputs { pad: on_foot, ..Default::default() }, None);
+                }
+            }
         }
         sleep(if flying != 0 { POLL_FLYING_MS } else { POLL_IDLE_MS });
     }
@@ -238,6 +266,11 @@ pub struct Flyer {
     hooks_line: String,
     last_craft: u8,
     last_veh: usize,
+    /// Follow-camera auto-recenter tracking.
+    cam_orbited: bool,
+    cam_idle_since: Option<u64>,
+    cam_recenter_ticks: u8,
+    cam_follow_btn_was_down: bool,
     #[cfg(feature = "test-hook")]
     test_devs: Vec<hid::Device>,
     #[cfg(feature = "test-hook")]
@@ -256,6 +289,10 @@ impl Flyer {
             hooks_line: String::new(),
             last_craft: 0,
             last_veh: 0,
+            cam_orbited: false,
+            cam_idle_since: None,
+            cam_recenter_ticks: 0,
+            cam_follow_btn_was_down: false,
             #[cfg(feature = "test-hook")]
             test_devs: fly::x56_devices(),
             #[cfg(feature = "test-hook")]
@@ -327,6 +364,33 @@ pub fn start(g: &Game<'_>, flyer: Rc<RefCell<Flyer>>) {
     });
 }
 
+/// Concise one-line summary of active HOTAS axis & button bindings for diagnostics logs.
+fn bindings_summary(cfg: &Config) -> String {
+    let axes: Vec<String> = fly::FUNCS
+        .iter()
+        .filter_map(|&f| {
+            cfg.axes[f as usize]
+                .src
+                .map(|s| format!("{}={}", f.key(), s.label_for(cfg.throttle_combined)))
+        })
+        .collect();
+    let mut btns: Vec<String> = fly::PAD_TARGETS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| cfg.buttons[i].map(|b| format!("{}={}", t.key, b.label())))
+        .collect();
+    if let Some(b) = cfg.btn_cam_follow {
+        btns.push(format!("cam_follow={}", b.label()));
+    }
+    format!(
+        "axes [{}] buttons [{}] follow_cam={} split_throttle={}",
+        axes.join(", "),
+        btns.join(", "),
+        cfg.cam_follow,
+        !cfg.throttle_combined
+    )
+}
+
 /// Opens the devices and starts the reader when the feature is on (the X-56 must be read from the
 /// start: it tells a control's position only when it moves).
 pub fn apply_enabled(cfg: &Config) {
@@ -350,6 +414,7 @@ pub fn apply_enabled(cfg: &Config) {
         } else {
             viper::log!("aircraft-tools: Fly with HOTAS ON (HID API unavailable on this system)");
         }
+        viper::log!("aircraft-tools: HOTAS bindings: {}", bindings_summary(cfg));
     } else {
         hid::set_keep_open(false);
         viper::log!("aircraft-tools: Fly with HOTAS OFF");
@@ -395,7 +460,7 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
         Some((Craft::Heli, _)) => 2,
         None => 0,
     };
-    if code != 0 && !f.hooks_tried {
+    if f.cfg.enabled && !f.hooks_tried {
         f.hooks_tried = true;
         f.hooks_line = inject::install();
         viper::log!("aircraft-tools: HOTAS flight: {}", f.hooks_line);
@@ -408,7 +473,9 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
     }
     CRAFT.store(code, Release);
     let (axes, pad) = inject::installed();
-    inject::set_active(code != 0 && axes, code != 0 && pad);
+    // Axes hook is active ONLY inside a piloted aircraft; pad hook is active whenever Fly with HOTAS
+    // is ON (on foot, `publish` restricts `PAD_MASK` to Enter/Exit Aircraft only).
+    inject::set_active(code != 0 && axes, f.cfg.enabled && pad);
     if code != f.last_craft {
         let t = craft.map(|(_, t)| t).unwrap_or(0);
         viper::log!(
@@ -422,12 +489,61 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
         );
         f.last_craft = code;
         if code == 0 {
-            publish(&Outputs::default());
+            f.cam_orbited = false;
+            f.cam_idle_since = None;
+            f.cam_recenter_ticks = 0;
+            publish(&Outputs::default(), None);
         }
     }
     #[cfg(feature = "test-hook")]
     if TEST.load(Relaxed) {
         test_tick(g, f, craft.map(|(c, _)| c));
+    }
+
+    // Handle Follow Camera (Auto-Recenter) toggle button & smooth auto-recenter while flying.
+    if code != 0 && f.cfg.enabled {
+        let out = last_outputs();
+        if out.cam_follow_pressed && !f.cam_follow_btn_was_down {
+            f.cfg.cam_follow = !f.cfg.cam_follow;
+            let _ = g.store().set(fly::K_CAM_FOLLOW, f.cfg.cam_follow);
+            publish_config(&f.cfg);
+            let on = f.cfg.cam_follow;
+            viper::log!("aircraft-tools: HOTAS Follow Camera toggled -> {}", if on { "ON" } else { "OFF" });
+            let _ = g.notify(if on {
+                "HOTAS Follow Camera: ON (auto-recenter)"
+            } else {
+                "HOTAS Follow Camera: OFF (free orbit)"
+            });
+            if on {
+                f.cam_recenter_ticks = CAM_RECENTER_TICKS;
+                f.cam_orbited = false;
+                f.cam_idle_since = None;
+            }
+        }
+        f.cam_follow_btn_was_down = out.cam_follow_pressed;
+
+        let cx = out.cam_x.unwrap_or(0.0).abs();
+        let cy = out.cam_y.unwrap_or(0.0).abs();
+        let orbiting = cx > 0.03 || cy > 0.03;
+        let now = g.now_ms();
+        if orbiting {
+            f.cam_orbited = true;
+            f.cam_idle_since = None;
+            f.cam_recenter_ticks = 0;
+        } else if f.cam_orbited && f.cfg.cam_follow {
+            let since = *f.cam_idle_since.get_or_insert(now);
+            if now.saturating_sub(since) >= CAM_RECENTER_DELAY_MS {
+                f.cam_recenter_ticks = CAM_RECENTER_TICKS;
+                f.cam_orbited = false;
+                f.cam_idle_since = None;
+            }
+        }
+        if f.cam_recenter_ticks > 0 {
+            let _ = inject::recenter_gameplay_cam(CAM_RECENTER_SMOOTH);
+            f.cam_recenter_ticks -= 1;
+        }
+    } else {
+        f.cam_follow_btn_was_down = false;
     }
 }
 
@@ -476,10 +592,13 @@ fn test_tick(g: &Game<'_>, f: &mut Flyer, craft: Option<Craft>) {
         }
         f.test_bad = bad;
     }
-    let mut out = craft.map(|c| fly::compute(&f.cfg, &f.test_devs, c)).unwrap_or_default();
+    let mut out = match craft {
+        Some(c) => fly::compute(&f.cfg, &f.test_devs, c),
+        None => Outputs { pad: fly::compute_on_foot(&f.cfg, &f.test_devs), ..Default::default() },
+    };
     out.pad |= pad_extra;
+    publish(&out, craft);
     if craft.is_some() {
-        publish(&out);
         let base = inject::SLOT_IDS.len();
         let n = acts.len().min(inject::SLOTS - base);
         for (k, (id, v)) in acts.iter().take(n).enumerate() {
@@ -512,6 +631,8 @@ fn test_tick(g: &Game<'_>, f: &mut Flyer, craft: Option<Craft>) {
         })
         .unwrap_or_default();
     let vtype = veh.as_ref().and_then(|v| inject::vehicle_type(v.entity().address()));
+    let gear = veh.as_ref().and_then(|v| inject::landing_gear_state(v.entity().address()));
+    let cam = g.gameplay_camera();
     // Every action held now (by id), and the flight actions' values.
     let mut held = Vec::new();
     for id in 0..inject::ACTION_COUNT {
@@ -520,21 +641,25 @@ fn test_tick(g: &Game<'_>, f: &mut Flyer, craft: Option<Craft>) {
             held.push(id);
         }
     }
-    let vals: Vec<String> = [178usize, 179, 182, 183, 218, 224, 160, 165, 166]
+    let vals: Vec<String> = [178usize, 179, 180, 181, 182, 183, 184, 185, 218, 221, 224, 227, 6, 7]
         .iter()
         .map(|&id| format!("{id}={:.2}", controls::value(g, Control::from_hash(inject::action_hash(id)))))
         .collect();
     viper::log!(
-        "aircraft-tools: HOTAS test: craft {:?} type {:?} active {:?} out {:?} | reads {:?} swapped {:?} pad updates {} | held {:?} | values {} | pos {} vel {} rot {} | states {} acts {:?}",
+        "aircraft-tools: HOTAS test: craft {:?} type {:?} gear {:?} active {:?} follow={} out {:?} | reads {:?} swapped {:?} pad updates {} | held {:?} | values {} | cam rot {:?} fov {:.1} | pos {} vel {} rot {} | states {} acts {:?}",
         craft,
         vtype,
+        gear,
         inject::active(),
+        f.cfg.cam_follow,
         out,
         hits,
         swaps,
         pad_hits,
         held,
         vals.join(" "),
+        cam.rotation,
+        cam.fov,
         pos,
         vel,
         rot,

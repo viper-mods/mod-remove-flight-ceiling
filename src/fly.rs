@@ -23,16 +23,18 @@ use crate::hid::{self, Device};
 
 // --- What can be bound --------------------------------------------------------------------------
 
-/// The flight axes.
+/// The flight & camera axes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Func {
     Roll = 0,
     Pitch = 1,
     Yaw = 2,
     Throttle = 3,
+    CamX = 4,
+    CamY = 5,
 }
 
-pub const FUNCS: [Func; 4] = [Func::Roll, Func::Pitch, Func::Yaw, Func::Throttle];
+pub const FUNCS: [Func; 6] = [Func::Roll, Func::Pitch, Func::Yaw, Func::Throttle, Func::CamX, Func::CamY];
 
 impl Func {
     pub fn name(self) -> &'static str {
@@ -41,14 +43,18 @@ impl Func {
             Func::Pitch => "Pitch",
             Func::Yaw => "Yaw (Rudder)",
             Func::Throttle => "Throttle",
+            Func::CamX => "Camera Orbit X",
+            Func::CamY => "Camera Orbit Y",
         }
     }
-    fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             Func::Roll => "roll",
             Func::Pitch => "pitch",
             Func::Yaw => "yaw",
             Func::Throttle => "throttle",
+            Func::CamX => "cam_x",
+            Func::CamY => "cam_y",
         }
     }
 }
@@ -65,21 +71,22 @@ pub struct PadTarget {
 
 /// Every pad button, in the order the Buttons page lists them. Indices from the game's pad update
 /// (`Pad_Update`, 0x1407A4150: GameInput button bit -> `Pad_SetButton(pad, index, ...)`).
+/// Hints match GTA VI's live-verified aircraft bindings (Scarlett 1.0.2.1).
 pub const PAD_TARGETS: [PadTarget; 16] = [
-    PadTarget { name: "A / Cross", key: "a", index: 6, hint: "Fire / aircraft action" },
-    PadTarget { name: "B / Circle", key: "b", index: 5, hint: "Cinematic camera" },
-    PadTarget { name: "X / Square", key: "x", index: 7, hint: "Weapons / aircraft action" },
-    PadTarget { name: "Y / Triangle", key: "y", index: 4, hint: "Exit aircraft" },
-    PadTarget { name: "LB / L1", key: "lb", index: 2, hint: "Rudder left / weapon" },
-    PadTarget { name: "RB / R1", key: "rb", index: 3, hint: "Rudder right / weapon" },
-    PadTarget { name: "LT / L2", key: "lt", index: 0, hint: "Decelerate / aim" },
-    PadTarget { name: "RT / R2", key: "rt", index: 1, hint: "Throttle / fire weapon" },
+    PadTarget { name: "RB / R1", key: "rb", index: 3, hint: "Fire weapons / target right" },
+    PadTarget { name: "LB / L1", key: "lb", index: 2, hint: "Aim / target left / weapon wheel" },
+    PadTarget { name: "D-pad Right", key: "dright", index: 13, hint: "Switch weapons / VTOL / lights" },
+    PadTarget { name: "Y / Triangle", key: "y", index: 4, hint: "Enter / exit aircraft" },
     PadTarget { name: "L3", key: "l3", index: 9, hint: "Landing gear / horn" },
+    PadTarget { name: "X / Square", key: "x", index: 7, hint: "Change camera view / yaw left" },
     PadTarget { name: "R3", key: "r3", index: 10, hint: "Look behind" },
-    PadTarget { name: "View / Share", key: "view", index: 8, hint: "Camera view" },
+    PadTarget { name: "A / Cross", key: "a", index: 6, hint: "Handbrake / drop projectile" },
+    PadTarget { name: "B / Circle", key: "b", index: 5, hint: "Yaw right / duck" },
+    PadTarget { name: "LT / L2", key: "lt", index: 0, hint: "Brake / throttle down" },
+    PadTarget { name: "RT / R2", key: "rt", index: 1, hint: "Throttle up (aircraft, not weapons)" },
+    PadTarget { name: "View / Share", key: "view", index: 8, hint: "Map / View" },
     PadTarget { name: "Menu / Options", key: "menu", index: 11, hint: "Pause menu" },
     PadTarget { name: "D-pad Up", key: "dup", index: 12, hint: "D-pad Up" },
-    PadTarget { name: "D-pad Right", key: "dright", index: 13, hint: "Flares / countermeasures / lights" },
     PadTarget { name: "D-pad Down", key: "ddown", index: 14, hint: "D-pad Down" },
     PadTarget { name: "D-pad Left", key: "dleft", index: 15, hint: "D-pad Left" },
 ];
@@ -217,7 +224,7 @@ pub struct AxisCfg {
 pub struct Config {
     /// "Fly with HOTAS": the whole feature.
     pub enabled: bool,
-    pub axes: [AxisCfg; 4],
+    pub axes: [AxisCfg; 6],
     /// The HOTAS button on each [`PAD_TARGETS`] entry.
     pub buttons: [Option<BtnSrc>; 16],
     /// Helicopter throttle: the lever's middle holds altitude (on) or the lever is 0..100% climb
@@ -226,11 +233,18 @@ pub struct Config {
     /// X-56 split throttle levers (Left = X / 0x30, Right = Y / 0x31): when true (locked together),
     /// both levers act as a single combined throttle axis; when false, they bind independently.
     pub throttle_combined: bool,
+    /// Follow Camera (Auto-Recenter): when true, releasing the camera orbit thumb stick smoothly
+    /// recenters the camera behind the aircraft; when false, the camera holds where you looked.
+    pub cam_follow: bool,
+    /// Optional HOTAS button bound to toggle Follow Camera (Auto-Recenter) mid-flight.
+    pub btn_cam_follow: Option<BtnSrc>,
 }
 
 pub const K_ENABLED: &str = "hotas.fly";
 pub const K_HELI_CENTRE: &str = "hotas.heli_centre";
 pub const K_THROTTLE_COMBINED: &str = "hotas.throttle_combined";
+pub const K_CAM_FOLLOW: &str = "hotas.cam_follow";
+pub const K_BTN_CAM_FOLLOW: &str = "hotas.btn.cam_follow";
 pub const K_UI_REV: &str = "hotas.ui_rev";
 /// Test hook (off unless built with `--features test-hook` and set in store.txt): synthetic device
 /// values from `hotas_test.txt`.
@@ -239,7 +253,8 @@ pub const K_TEST: &str = "hotas.test";
 
 impl Config {
     /// The X-56 out of the box (switched off): stick X/Y roll and pitch, twist yaw, the left throttle lever
-    /// (HID X) throttle, the stick's trigger and hat on the pad buttons the aircraft use most.
+    /// (HID X) throttle, stick side thumb mini-stick (Rx/Ry) camera orbit, the stick's trigger on RB (fire
+    /// weapons in GTA VI aircraft) and hat on the D-pad.
     pub fn x56_default() -> Self {
         let stick = |page, usage| Some(AxisSrc { vid: X56_VID, pid: X56_STICK, page, usage });
         let axis = |src: Option<AxisSrc>, invert, deadzone, curve| AxisCfg { src, invert, deadzone, curve, sens: 100 };
@@ -258,10 +273,15 @@ impl Config {
                 // The X-56 throttle reads its lowest value pushed fully forward (DirectInput
                 // convention), so it is inverted: forward = full power.
                 axis(Some(AxisSrc { vid: X56_VID, pid: X56_THROTTLE, page: hid::PAGE_GENERIC, usage: 0x30 }), true, 4, 0),
+                // Side thumb mini-stick on the X-56 Stick: Camera Orbit X (Rx) and Y (Ry).
+                axis(stick(hid::PAGE_GENERIC, 0x33), false, 8, 1),
+                axis(stick(hid::PAGE_GENERIC, 0x34), false, 8, 1),
             ],
             buttons,
             heli_centre: true,
             throttle_combined: true,
+            cam_follow: true,
+            btn_cam_follow: None,
         }
     }
 
@@ -277,6 +297,12 @@ impl Config {
         }
         if let Some(v) = b(K_THROTTLE_COMBINED) {
             c.throttle_combined = v;
+        }
+        if let Some(v) = b(K_CAM_FOLLOW) {
+            c.cam_follow = v;
+        }
+        if let Some(s) = get(K_BTN_CAM_FOLLOW) {
+            c.btn_cam_follow = BtnSrc::decode(&s);
         }
         for f in FUNCS {
             let a = &mut c.axes[f as usize];
@@ -312,6 +338,11 @@ impl Config {
         out.push((String::from(K_ENABLED), format!("{}", self.enabled)));
         out.push((String::from(K_HELI_CENTRE), format!("{}", self.heli_centre)));
         out.push((String::from(K_THROTTLE_COMBINED), format!("{}", self.throttle_combined)));
+        out.push((String::from(K_CAM_FOLLOW), format!("{}", self.cam_follow)));
+        out.push((
+            String::from(K_BTN_CAM_FOLLOW),
+            self.btn_cam_follow.map(|s| s.encode()).unwrap_or_else(|| String::from("none")),
+        ));
         for f in FUNCS {
             let a = &self.axes[f as usize];
             let k = f.key();
@@ -328,7 +359,7 @@ impl Config {
     }
 
     /// Applies flat `[mod]` keys from `viper_remove_flight_ceiling.toml` (written by the launcher
-    /// custom UI: `hotas_fly`, `hotas_heli_centre`, `hotas_axis_<k>`, `hotas_btn_<k>`).
+    /// custom UI: `hotas_fly`, `hotas_heli_centre`, `hotas_cam_follow`, `hotas_axis_<k>`, `hotas_btn_<k>`).
     pub fn apply_launcher_overrides(&mut self, get: impl Fn(&str) -> Option<String>) {
         let b = |k: &str| get(k).and_then(|v| v.trim().parse::<bool>().ok());
         let n = |k: &str| get(k).and_then(|v| v.trim().parse::<u8>().ok());
@@ -340,6 +371,12 @@ impl Config {
         }
         if let Some(v) = b("hotas_throttle_combined") {
             self.throttle_combined = v;
+        }
+        if let Some(v) = b("hotas_cam_follow") {
+            self.cam_follow = v;
+        }
+        if let Some(s) = get("hotas_btn_cam_follow") {
+            self.btn_cam_follow = BtnSrc::decode(&s);
         }
         for f in FUNCS {
             let a = &mut self.axes[f as usize];
@@ -373,6 +410,8 @@ impl Config {
         out.push(String::from("hotas_fly"));
         out.push(String::from("hotas_heli_centre"));
         out.push(String::from("hotas_throttle_combined"));
+        out.push(String::from("hotas_cam_follow"));
+        out.push(String::from("hotas_btn_cam_follow"));
         for f in FUNCS {
             let k = f.key();
             out.push(format!("hotas_axis_{k}"));
@@ -389,11 +428,12 @@ impl Config {
 
 }
 
-/// The X-56 default for a pad target: stick trigger fires (RT), the stick's hat is the D-pad.
+/// The X-56 default for a pad target: stick trigger fires weapons (`RB / R1` = `INPUT_VEH_FLY_ATTACK` /
+/// `INPUT_VEH_PLANE_ATTACK`, NOT `RT` which controls aircraft throttle!), and the stick's hat is the D-pad.
 fn default_button(key: &str) -> Option<BtnSrc> {
     let stick = |n| Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n });
     match key {
-        "rt" => stick(1),
+        "rb" => stick(1),
         "dup" => stick(HAT_BASE),
         "dright" => stick(HAT_BASE + 1),
         "ddown" => stick(HAT_BASE + 2),
@@ -421,8 +461,12 @@ pub struct Outputs {
     pub yaw_right: Option<f32>,
     pub throttle_up: Option<f32>,
     pub throttle_down: Option<f32>,
+    pub cam_x: Option<f32>,
+    pub cam_y: Option<f32>,
     /// Pad buttons to press (bit = pad index, as [`PadTarget::index`]).
     pub pad: u32,
+    /// Whether the dedicated "Toggle Follow Camera" HOTAS button is held down.
+    pub cam_follow_pressed: bool,
 }
 
 /// -1000..=1000 as -1.0..=1.0.
@@ -553,6 +597,8 @@ pub fn compute(cfg: &Config, devs: &[Device], craft: Craft) -> Outputs {
             o.throttle_down = Some(0.0);
         }
     }
+    o.cam_x = val(Func::CamX).map(|(v, a)| shape_centred(v, a));
+    o.cam_y = val(Func::CamY).map(|(v, a)| shape_centred(v, a));
     for (i, t) in PAD_TARGETS.iter().enumerate() {
         if let Some(s) = cfg.buttons[i] {
             if button_down(devs, s) {
@@ -560,7 +606,28 @@ pub fn compute(cfg: &Config, devs: &[Device], craft: Craft) -> Outputs {
             }
         }
     }
+    if let Some(s) = cfg.btn_cam_follow {
+        o.cam_follow_pressed = button_down(devs, s);
+    }
     o
+}
+
+/// Safe subset of HOTAS pad buttons forwarded while on foot (or in a non-aircraft vehicle) when
+/// "Fly with HOTAS" is ON: `Y / Triangle` (`Enter / exit aircraft`) so a player standing next to an
+/// aircraft can board it with their HOTAS button. Keeping other buttons gated avoids held throttle
+/// toggle switches interfering with on-foot menus or pause screens.
+pub fn compute_on_foot(cfg: &Config, devs: &[Device]) -> u32 {
+    let mut mask = 0u32;
+    for (i, t) in PAD_TARGETS.iter().enumerate() {
+        if t.key == "y" {
+            if let Some(s) = cfg.buttons[i] {
+                if button_down(devs, s) {
+                    mask |= 1 << t.index;
+                }
+            }
+        }
+    }
+    mask
 }
 
 // --- Learning a binding -------------------------------------------------------------------------
@@ -809,9 +876,11 @@ mod tests {
         assert!(close(o.roll.unwrap(), 1.0));
         assert!(close(o.pitch.unwrap(), -1.0), "forward is -1 (nose down), like a pad stick pushed up");
         assert!(close(o.yaw_left.unwrap(), 1.0) && o.yaw_right == Some(0.0));
-        let rt = PAD_TARGETS.iter().find(|t| t.key == "rt").unwrap().index;
+        let rb_btn = PAD_TARGETS.iter().find(|t| t.key == "rb").unwrap().index;
         let dup = PAD_TARGETS.iter().find(|t| t.key == "dup").unwrap().index;
-        assert_eq!(o.pad, 1 << rt | 1 << dup);
+        assert_eq!(o.pad, 1 << rb_btn | 1 << dup, "stick trigger defaults to RB (Fire Weapons), not RT (Throttle)");
+        assert_eq!(o.cam_x, Some(0.0));
+        assert_eq!(o.cam_y, Some(0.0));
     }
 
     #[test]
@@ -1073,6 +1142,9 @@ mod tests {
         assert_eq!(o0.pitch, Some(0.0));
         assert_eq!((o0.yaw_left, o0.yaw_right), (Some(0.0), Some(0.0)));
         assert_eq!(o0.pad, 0, "thumb stick must not trigger pad/D-pad");
+        // Thumb stick (Rx=255 -> +1.0, Ry=0 -> -1.0) drives Camera Orbit X/Y by default!
+        assert!(close(o0.cam_x.unwrap(), 1.0), "thumb stick Rx drives Camera Orbit X: {:?}", o0.cam_x);
+        assert!(close(o0.cam_y.unwrap(), -1.0), "thumb stick Ry drives Camera Orbit Y: {:?}", o0.cam_y);
 
         // Twisting the stick (Rz=0x35) maps to Yaw/Rudder and NEVER to D-pad.
         set_axis(&mut devs[0], "Rz", 4095);
@@ -1116,5 +1188,58 @@ mod tests {
         let mut from_toml = Config::x56_default();
         from_toml.apply_launcher_overrides(|k| (k == "hotas_throttle_combined").then(|| String::from("false")));
         assert!(!from_toml.throttle_combined);
+    }
+
+    #[test]
+    fn camera_orbit_follow_cam_and_on_foot_buttons() {
+        let mut c = Config::x56_default();
+        assert!(c.cam_follow, "Follow Camera (Auto-Recenter) defaults to ON");
+        assert_eq!(c.axes[Func::CamX as usize].src, Some(AxisSrc { vid: X56_VID, pid: X56_STICK, page: 1, usage: 0x33 }));
+        assert_eq!(c.axes[Func::CamY as usize].src, Some(AxisSrc { vid: X56_VID, pid: X56_STICK, page: 1, usage: 0x34 }));
+        assert_eq!(c.buttons[PAD_TARGETS.iter().position(|t| t.key == "rb").unwrap()], Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 1 }));
+        assert_eq!(c.buttons[PAD_TARGETS.iter().position(|t| t.key == "rt").unwrap()], None, "RT (Throttle) must NOT default to stick trigger");
+
+        // Bind Enter Aircraft (Y), Change View (X), Landing Gear (L3), and Toggle Follow Camera.
+        let y_i = PAD_TARGETS.iter().position(|t| t.key == "y").unwrap();
+        let x_i = PAD_TARGETS.iter().position(|t| t.key == "x").unwrap();
+        let l3_i = PAD_TARGETS.iter().position(|t| t.key == "l3").unwrap();
+        c.buttons[y_i] = Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 4 });
+        c.buttons[x_i] = Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 5 });
+        c.buttons[l3_i] = Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 6 });
+        c.btn_cam_follow = Some(BtnSrc { vid: X56_VID, pid: X56_STICK, n: 7 });
+
+        let mut devs = x56_devices();
+        let _ = apply_test_file(&mut devs, "0738:2221 button 1\n0738:2221 button 4\n0738:2221 button 5\n0738:2221 button 6\n0738:2221 button 7");
+        let o_air = compute(&c, &devs, Craft::Plane);
+        assert!(o_air.cam_follow_pressed);
+        assert_ne!(o_air.pad & (1 << PAD_TARGETS[l3_i].index), 0);
+        assert_ne!(o_air.pad & (1 << PAD_TARGETS[x_i].index), 0);
+
+        // On foot: ONLY Y (Enter Aircraft) passes through; L3, X, and RB stay gated.
+        let on_foot = compute_on_foot(&c, &devs);
+        assert_eq!(on_foot, 1 << PAD_TARGETS[y_i].index);
+
+        // Round-trip cam_follow + btn_cam_follow + cam_x/cam_y via store and launcher TOML overrides.
+        c.cam_follow = false;
+        let entries = c.entries();
+        let loaded = Config::load(|k| entries.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone()));
+        assert_eq!(loaded, c);
+
+        let toml = [
+            ("hotas_cam_follow", "false"),
+            ("hotas_btn_cam_follow", "0738:a221:12"),
+            ("hotas_axis_cam_x", "0738:a221:1:33"),
+            ("hotas_axis_cam_y_invert", "true"),
+        ];
+        let mut from_toml = Config::x56_default();
+        from_toml.apply_launcher_overrides(|k| toml.iter().find(|(kk, _)| *kk == k).map(|(_, v)| String::from(*v)));
+        assert!(!from_toml.cam_follow);
+        assert_eq!(from_toml.btn_cam_follow, Some(BtnSrc { vid: X56_VID, pid: X56_THROTTLE, n: 12 }));
+        assert_eq!(from_toml.axes[Func::CamX as usize].src, Some(AxisSrc { vid: X56_VID, pid: X56_THROTTLE, page: 1, usage: 0x33 }));
+        assert!(from_toml.axes[Func::CamY as usize].invert);
+        let keys = Config::launcher_keys();
+        for (k, _) in &toml {
+            assert!(keys.iter().any(|x| x == k), "missing launcher key {k}");
+        }
     }
 }

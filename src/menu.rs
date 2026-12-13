@@ -34,8 +34,9 @@ const ROW_FLY_AXES: usize = 2;
 const ROW_FLY_BUTTONS: usize = 3;
 const ROW_FLY_HELI_CENTRE: usize = 4;
 const ROW_FLY_THROTTLE_COMBINED: usize = 5;
-const ROW_FLY_CHECK: usize = 6;
-const ROW_FLY_RESET: usize = 7;
+const ROW_FLY_CAM_FOLLOW: usize = 6;
+const ROW_FLY_CHECK: usize = 7;
+const ROW_FLY_RESET: usize = 8;
 
 // One axis.
 const ROW_AXIS_LEARN: usize = 0;
@@ -53,6 +54,7 @@ const LEARN_MS: u64 = 8_000;
 enum LearnFor {
     Axis(Func),
     Button(usize),
+    CamFollowButton,
 }
 
 // Top page.
@@ -714,17 +716,20 @@ impl ToolsMenu {
                     hid_info,
                     if hooks.is_empty() { String::new() } else { format!(" ({hooks})") }
                 )),
-                Row::submenu("Axes").description("Roll, pitch, yaw, throttle: axis, invert, deadzone, response, sensitivity"),
-                Row::submenu("Buttons").description("Which HOTAS button presses which controller button"),
+                Row::submenu("Axes").description("Roll, pitch, yaw, throttle, camera orbit: axis, invert, deadzone, response, sensitivity"),
+                Row::submenu("Buttons").description("Which HOTAS button presses each aircraft control or toggles Follow Camera"),
                 Row::toggle("Heli: Centre Hovers", c.heli_centre).description(
                     "On: throttle lever middle holds altitude, forward climbs, back descends. Off: lever is climb power",
                 ),
                 Row::toggle("X-56 Throttle: Combined", c.throttle_combined).description(
                     "On: locked split throttle levers (Left + Right) act as one throttle. Off: Left (X) and Right (Y) bind independently",
                 ),
+                Row::toggle("Follow Camera (Auto-Recenter)", c.cam_follow).description(
+                    "On: releasing the camera orbit thumb stick smoothly recenters behind the aircraft. Off: free orbit stays where you looked",
+                ),
                 Row::submenu("HOTAS Check").description("Live readout of every axis and button, and Log Devices"),
                 Row::action("Reset to X-56 Defaults").description(
-                    "Stick X/Y roll and pitch, twist yaw, combined throttle levers, trigger = RT, hat = D-pad",
+                    "Stick X/Y roll & pitch, twist yaw, thumb stick camera orbit, combined throttle, trigger = Fire (A), hat = D-pad",
                 ),
             ],
         )
@@ -804,7 +809,7 @@ impl ToolsMenu {
 
     fn build_buttons(&self) -> Page {
         let c = self.flyer_cfg();
-        let rows = PAD_TARGETS
+        let mut rows: Vec<Row> = PAD_TARGETS
             .iter()
             .enumerate()
             .map(|(i, t)| {
@@ -819,6 +824,14 @@ impl ToolsMenu {
                 ))
             })
             .collect();
+        let cf_detail = if self.learning(LearnFor::CamFollowButton).is_some() {
+            String::from("press it...")
+        } else {
+            c.btn_cam_follow.map(|b| b.label()).unwrap_or_else(|| String::from("none"))
+        };
+        rows.push(Row::action("Toggle Follow Camera").detail(cf_detail).description(
+            "Switches Follow Camera (Auto-Recenter) ON/OFF mid-flight. Pick, then press a HOTAS button (same again unbinds)",
+        ));
         Page::new(PAGE_BUTTONS, "HOTAS Buttons", rows)
     }
 
@@ -835,6 +848,14 @@ impl ToolsMenu {
                     "X-56 Throttle: Combined (locked)"
                 } else {
                     "X-56 Throttle: Split (Left & Right independent)"
+                });
+            }
+            (ROW_FLY_CAM_FOLLOW, Some(on)) => {
+                self.set_fly(g, |c| c.cam_follow = on);
+                let _ = g.notify(if on {
+                    "HOTAS Follow Camera: ON (auto-recenter)"
+                } else {
+                    "HOTAS Follow Camera: OFF (free orbit)"
                 });
             }
             (ROW_FLY_AXES, None) => menu.push(self.build_axes()),
@@ -892,7 +913,7 @@ impl ToolsMenu {
         let _ = g.help_text(
             match what {
                 LearnFor::Axis(_) => "Move the HOTAS control you want, all the way",
-                LearnFor::Button(_) => "Press the HOTAS button or hat direction you want",
+                LearnFor::Button(_) | LearnFor::CamFollowButton => "Press the HOTAS button or hat direction you want",
             },
             LEARN_MS as u32,
         );
@@ -950,6 +971,23 @@ impl ToolsMenu {
                         } else {
                             c.buttons[i] = Some(b);
                             msg = format!("{} = {}", PAD_TARGETS[i].name, b.label());
+                        }
+                    });
+                    let _ = g.notify(&msg);
+                    done(self);
+                    return;
+                }
+            }
+            LearnFor::CamFollowButton => {
+                if let Some(b) = fly::new_button(&start, &devs) {
+                    let mut msg = String::new();
+                    self.set_fly(g, |c| {
+                        if c.btn_cam_follow == Some(b) {
+                            c.btn_cam_follow = None;
+                            msg = String::from("Toggle Follow Camera: unbound");
+                        } else {
+                            c.btn_cam_follow = Some(b);
+                            msg = format!("Toggle Follow Camera = {}", b.label());
                         }
                     });
                     let _ = g.notify(&msg);
@@ -1061,6 +1099,9 @@ impl MenuHandler for ToolsMenu {
             Event::Selected { page: PAGE_BUTTONS, row } => {
                 if row < PAD_TARGETS.len() {
                     self.start_learn(g, LearnFor::Button(row));
+                    Self::refresh(menu, self.build_buttons());
+                } else if row == PAD_TARGETS.len() {
+                    self.start_learn(g, LearnFor::CamFollowButton);
                     Self::refresh(menu, self.build_buttons());
                 }
             }
@@ -1200,7 +1241,7 @@ mod tests {
         }
         assert_eq!(short("Sea Sparrow", 12), "Sea Sparrow");
         assert_eq!(short("Saitek Pro Flight X-56", 12), "Saitek Pro\u{2026}");
-        for t in ["My Hangar", "Parking Spots", "Pick a Spot", "HOTAS Check", "HOTAS", "HOTAS Axes", "HOTAS Buttons", "Yaw (Rudder)", "Throttle"] {
+        for t in ["My Hangar", "Parking Spots", "Pick a Spot", "HOTAS Check", "HOTAS", "HOTAS Axes", "HOTAS Buttons", "Yaw (Rudder)", "Throttle", "Camera Orbit X", "Camera Orbit Y"] {
             assert!(title_px(t) <= TITLE_PX, "{t}");
         }
         for t in ["Aircraft Tools", "Ceiling & HUD"] {

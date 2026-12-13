@@ -27,8 +27,7 @@
 use alloc::string::String;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
 
-/// Flight action ids (index in the game's action table, `joaat("INPUT_...")` at
-/// `0x146191240 + 4 * id`).
+/// Helicopter / shared flight action ids (`joaat("INPUT_VEH_FLY_...")` at `0x146191240 + 4 * id`).
 pub const ID_THROTTLE_UP: u16 = 178;
 pub const ID_THROTTLE_DOWN: u16 = 179;
 pub const ID_YAW_LEFT: u16 = 182;
@@ -36,8 +35,34 @@ pub const ID_YAW_RIGHT: u16 = 183;
 pub const ID_ROLL: u16 = 218;
 pub const ID_PITCH: u16 = 224;
 
-/// The injected actions, by slot. Slots from 6 up are free for the test hook when enabled.
-pub const SLOT_IDS: [u16; 6] = [ID_ROLL, ID_PITCH, ID_YAW_LEFT, ID_YAW_RIGHT, ID_THROTTLE_UP, ID_THROTTLE_DOWN];
+/// Plane-specific flight action ids (`joaat("INPUT_VEH_PLANE_...")`).
+/// GTA VI splits fixed-wing plane controls (type 1, e.g. Lazer, Mammatus) onto these action IDs
+/// in `0x143820a00` + `0x140bed810` before writing `VehicleControlComponent` (`Comp12`).
+pub const ID_PLANE_THROTTLE_UP: u16 = 180;
+pub const ID_PLANE_THROTTLE_DOWN: u16 = 181;
+pub const ID_PLANE_YAW_LEFT: u16 = 184;
+pub const ID_PLANE_YAW_RIGHT: u16 = 185;
+pub const ID_PLANE_ROLL: u16 = 221;
+pub const ID_PLANE_PITCH: u16 = 227;
+
+/// The injected actions, by slot:
+/// - `0..6`: `INPUT_VEH_FLY_*` (helicopters + plane fallback in `0x1417FDC50`)
+/// - `6..12`: `INPUT_VEH_PLANE_*` (planes: primary `CPlane` input path)
+/// Slots from `12` up are free for the test hook when enabled.
+pub const SLOT_IDS: [u16; 12] = [
+    ID_ROLL,
+    ID_PITCH,
+    ID_YAW_LEFT,
+    ID_YAW_RIGHT,
+    ID_THROTTLE_UP,
+    ID_THROTTLE_DOWN,
+    ID_PLANE_ROLL,
+    ID_PLANE_PITCH,
+    ID_PLANE_YAW_LEFT,
+    ID_PLANE_YAW_RIGHT,
+    ID_PLANE_THROTTLE_UP,
+    ID_PLANE_THROTTLE_DOWN,
+];
 #[cfg(feature = "test-hook")]
 pub const SLOTS: usize = 72;
 #[cfg(not(feature = "test-hook"))]
@@ -75,6 +100,8 @@ static HITS: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
 #[cfg(feature = "test-hook")]
 static SWAPS: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
 static PAD_MASK: AtomicU32 = AtomicU32::new(0);
+static CAM_X: AtomicU32 = AtomicU32::new(NONE);
+static CAM_Y: AtomicU32 = AtomicU32::new(NONE);
 #[cfg(feature = "test-hook")]
 static PAD_HITS: AtomicU32 = AtomicU32::new(0);
 
@@ -101,6 +128,12 @@ pub fn set_pad(mask: u32) {
     PAD_MASK.store(mask, Relaxed);
 }
 
+/// Camera orbit right-stick deflection (`-1..1` per axis; `None` leaves the game's right stick alone).
+pub fn set_cam(x: Option<f32>, y: Option<f32>) {
+    CAM_X.store(x.filter(|v| v.is_finite()).map(f32::to_bits).unwrap_or(NONE), Relaxed);
+    CAM_Y.store(y.filter(|v| v.is_finite()).map(f32::to_bits).unwrap_or(NONE), Relaxed);
+}
+
 /// Turns the axes and the buttons on or off.
 pub fn set_active(axes: bool, pad: bool) {
     ACTIVE.store(axes, Relaxed);
@@ -115,10 +148,10 @@ pub fn active() -> (bool, bool) {
 /// How often each slot's action was read since the last call, how many of those reads got the
 /// HOTAS value, and how many pad updates got HOTAS buttons (for the log).
 #[cfg(feature = "test-hook")]
-pub fn take_counts() -> ([u32; 8], [u32; 8], u32) {
-    let mut h = [0; 8];
-    let mut s = [0; 8];
-    for i in 0..8 {
+pub fn take_counts() -> ([u32; 12], [u32; 12], u32) {
+    let mut h = [0; 12];
+    let mut s = [0; 12];
+    for i in 0..12 {
         h[i] = HITS[i].swap(0, Relaxed);
         s[i] = SWAPS[i].swap(0, Relaxed);
     }
@@ -170,9 +203,19 @@ mod imp {
     // CPadDevice fields.
     const PAD_USER: usize = 0x2C;
     const PAD_BUTTONS: usize = 0x30;
+    const PAD_PREV_BUTTONS: usize = 0x34;
+    const PAD_RS_X: usize = 0x40;
+    const PAD_RS_Y: usize = 0x44;
     const PAD_ANALOG: usize = 0x48;
     const PAD_CONNECTED: usize = 0x45C;
     const PAD_RAW_BUTTONS: usize = 0x4A8;
+    /// Gameplay follow-camera relative heading & pitch setters (Scarlett 1.0.2.1):
+    /// `0x143ce3db0` calls `0x14422ce20(heading, smooth, 0)` and `0x14422cfc0(pitch, smooth, 0)`.
+    const CAM_REL_HEADING_RVA: usize = 0x0422_CE20;
+    const CAM_REL_PITCH_RVA: usize = 0x0422_CFC0;
+    const CAM_REL_PROLOGUE: [u8; 17] = [
+        0x53, 0x48, 0x83, 0xec, 0x40, 0xc5, 0xf8, 0x29, 0x7c, 0x24, 0x30, 0xc5, 0xf8, 0x29, 0x74, 0x24, 0x20,
+    ];
 
     static TRAMP_VALUE: AtomicUsize = AtomicUsize::new(0);
     static TRAMP_PAD: AtomicUsize = AtomicUsize::new(0);
@@ -215,13 +258,42 @@ mod imp {
         if pad.is_null() || pad.add(PAD_USER).cast::<i32>().read_unaligned() != 0 {
             return;
         }
+        // Camera orbit via CPadDevice right stick (+0x40 RS X, +0x44 RS Y) while flying.
+        if ACTIVE.load(Relaxed) {
+            let cx_bits = CAM_X.load(Relaxed);
+            let cy_bits = CAM_Y.load(Relaxed);
+            let cx = (cx_bits != NONE).then(|| f32::from_bits(cx_bits));
+            let cy = (cy_bits != NONE).then(|| f32::from_bits(cy_bits));
+            if cx.is_some() || cy.is_some() {
+                let rx_ptr = pad.add(PAD_RS_X).cast::<f32>();
+                let ry_ptr = pad.add(PAD_RS_Y).cast::<f32>();
+                let (rx, sw_x) = mix(rx_ptr.read_unaligned(), cx);
+                let (ry, sw_y) = mix(ry_ptr.read_unaligned(), cy);
+                if sw_x {
+                    rx_ptr.write_unaligned(rx);
+                }
+                if sw_y {
+                    ry_ptr.write_unaligned(ry);
+                }
+            }
+        }
+
         let mask = if PAD_ACTIVE.load(Relaxed) { PAD_MASK.load(Relaxed) & 0xFFFF } else { 0 };
         let last = LAST_PAD.swap(mask, Relaxed);
         if mask == 0 && last == 0 {
             return;
         }
         let b = pad.add(PAD_BUTTONS).cast::<u32>();
+        let prev = pad.add(PAD_PREV_BUTTONS).cast::<u32>();
         let analog = pad.add(PAD_ANALOG).cast::<f32>();
+        // CRITICAL: when no Xbox/GameInput pad is connected (PAD_CONNECTED != 1, including PCs
+        // with only a DirectInput controller or no pad), CPadDevice::Update clears [pad+0x30] at
+        // entry and then calls Clear() (0x14439edf0), which overwrites prevButtons (+0x34) with 0!
+        // Restoring last's digital bits into prevButtons preserves exact 1-frame just_pressed and
+        // just_released transitions (needed by Change View, Landing Gear, Enter/Exit Aircraft, etc.).
+        if (last & !3) != 0 {
+            prev.write(prev.read() | (last & !3));
+        }
         // Buttons no longer held: clear our analog slots (and button bits when no real pad holds
         // them). Needed even when a pad is connected: if the pad sent no new reading on this frame,
         // CPadDevice::Update does not rewrite `analog[]`.
@@ -254,6 +326,33 @@ mod imp {
         }
         #[cfg(feature = "test-hook")]
         PAD_HITS.fetch_add(1, Relaxed);
+    }
+
+    /// Smoothly recenters the gameplay follow camera behind the aircraft (heading 0, pitch 0).
+    /// Returns `true` if the Scarlett 1.0.2.1 camera functions matched their prologues and ran.
+    pub fn recenter_gameplay_cam(smooth_rate: f32) -> bool {
+        let base = hooks::game_base();
+        let size = hooks::game_size();
+        if base == 0 || CAM_REL_PITCH_RVA + CAM_REL_PROLOGUE.len() > size {
+            return false;
+        }
+        type SetRelCamFn = unsafe extern "system" fn(f32, f32, u32);
+        // SAFETY: prologue bytes are verified against the Scarlett 1.0.2.1 image before calling.
+        unsafe {
+            let h_ptr = (base + CAM_REL_HEADING_RVA) as *const u8;
+            let p_ptr = (base + CAM_REL_PITCH_RVA) as *const u8;
+            if core::slice::from_raw_parts(h_ptr, CAM_REL_PROLOGUE.len()) != CAM_REL_PROLOGUE
+                || core::slice::from_raw_parts(p_ptr, CAM_REL_PROLOGUE.len()) != CAM_REL_PROLOGUE
+            {
+                return false;
+            }
+            let set_heading: SetRelCamFn = core::mem::transmute(h_ptr);
+            let set_pitch: SetRelCamFn = core::mem::transmute(p_ptr);
+            let rate = smooth_rate.clamp(0.0, 1.0);
+            set_heading(0.0, rate, 0);
+            set_pitch(0.0, rate, 0);
+            true
+        }
     }
 
     /// Puts both detours in. Returns a line for the log.
@@ -380,6 +479,28 @@ mod imp {
         unsafe { ((base + ACTION_HASH_TABLE + 4 * id) as *const u32).read_unaligned() }
     }
 
+    /// `VehicleLandingGearComponent` (`Comp26`) landing gear state (0 = deployed, 1 = closing,
+    /// 2 = opening, 3 = retracted, 4 = broken). Test-hook diagnostic only.
+    #[cfg(feature = "test-hook")]
+    pub fn landing_gear_state(addr: usize) -> Option<i32> {
+        let base = hooks::game_base();
+        if base == 0 || addr < 0x10000 {
+            return None;
+        }
+        unsafe {
+            let entity_id = ((addr + 0x9C) as *const u32).read_unaligned();
+            let get_comp: unsafe extern "system" fn(u32) -> usize = core::mem::transmute(base + 0x0057_5280);
+            let comp = get_comp(entity_id);
+            if comp == 0 {
+                return None;
+            }
+            let c14 = ((comp + 0x14) as *const u32).read_unaligned();
+            let c40 = ((comp + 0x40) as *const u32).read_unaligned();
+            let get_state: unsafe extern "system" fn(u32, u32) -> i32 = core::mem::transmute(base + 0x0184_1490);
+            Some(get_state(c14, c40))
+        }
+    }
+
     /// The vehicle type byte (`CVehicle + 0xFA`): 1 plane, 5 and 6 helicopters (the game's own
     /// checks: `0x1447964C0` runs the plane input for 1 and the helicopter input for 5 and 6).
     pub fn vehicle_type(addr: usize) -> Option<u8> {
@@ -414,14 +535,21 @@ mod imp {
     pub fn binding_of(_: usize) -> u32 {
         0
     }
+    #[cfg(feature = "test-hook")]
+    pub fn landing_gear_state(_: usize) -> Option<i32> {
+        None
+    }
     pub fn vehicle_type(_: usize) -> Option<u8> {
         None
     }
+    pub fn recenter_gameplay_cam(_: f32) -> bool {
+        false
+    }
 }
 
-pub use imp::{install, installed, state_of, uninstall, vehicle_type};
+pub use imp::{install, installed, recenter_gameplay_cam, state_of, uninstall, vehicle_type};
 #[cfg(feature = "test-hook")]
-pub use imp::{action_hash, binding_of, ACTION_COUNT};
+pub use imp::{action_hash, binding_of, landing_gear_state, ACTION_COUNT};
 
 #[cfg(test)]
 mod tests {

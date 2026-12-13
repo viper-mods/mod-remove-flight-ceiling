@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.5.3
+
+- **Fixed: Fixed-wing planes (`CPlane`, type 1, e.g. Lazer, Mammatus) ignoring all HOTAS axes.**
+  - GTA VI routes fixed-wing planes through separate `INPUT_VEH_PLANE_*` control actions (`221` Roll, `227` Pitch, `184/185` Yaw Left/Right, `180/181` Throttle Up/Down) before filling `VehicleControlComponent` (`Comp12`), whereas helicopters (`type 5/6`) use `INPUT_VEH_FLY_*` (`218, 224, 182, 183, 178, 179`). The axes hook now injects both sets cleanly when piloting a plane while helicopters stay on `INPUT_VEH_FLY_*`.
+- **Fixed: Fire Weapons trigger controlling aircraft throttle, and updated GTA VI aircraft button mappings.**
+  - In GTA VI aircraft, **`RB / R1`** fires weapons (`INPUT_VEH_FLY_ATTACK` / `INPUT_VEH_PLANE_ATTACK`), **`RT / R2`** is Throttle Up, **`LB / L1`** is Aim / Target Left, **`D-pad Right`** switches weapons / VTOL / lights (`INPUT_VEH_FLY_SELECT_NEXT_WEAPON` / `INPUT_VEH_FLY_VERTICAL_FLIGHT_MODE`), **`X / Square`** changes camera view (`INPUT_NEXT_CAMERA`), **`L3`** is Landing Gear / Horn, and **`Y / Triangle`** is Enter / Exit Aircraft.
+  - The X-56 default stick trigger (`Stick 1`) now maps to **`RB / R1` (Fire Weapons)** instead of `RT` (Throttle), and every button label/hint in both the VIper Launcher UI and in-game menu reflects the verified GTA VI aircraft mapping.
+- **Fixed: HOTAS digital buttons (`Enter Aircraft`, `Change View`, `Landing Gear`, etc.) not triggering reliably.**
+  - Restores `CPadDevice.prevButtons` (`+0x34`) when no GameInput/Xbox pad is actively connected (`PAD_CONNECTED != 1`, e.g. DualSense Edge over DirectInput or keyboard+HOTAS), so single-tap edge-triggered actions receive exact 1-frame `just_pressed` and `just_released` transitions.
+  - Installs HOTAS hooks as soon as `Fly with HOTAS` is enabled and forwards **`Y / Triangle` (Enter / Exit Aircraft)** while on foot so you can board an aircraft directly from your HOTAS.
+- **New: Mappable Camera Orbit X / Y axes & Follow Camera (Auto-Recenter) mode.**
+  - Added **Camera Orbit X** and **Camera Orbit Y** axes (defaulting on the X-56 Stick to the side **Thumb Stick `Rx` / `Ry`**), feeding smoothly into the game's right-stick camera orbit while flying.
+  - Added toggleable **Follow Camera (Auto-Recenter)** (`hotas_cam_follow`, default ON) in the Launcher UI, in-game menu, and as a bindable HOTAS button (**Mod Toggle: Toggle Follow Camera**): releasing the thumb stick smoothly recenters the camera behind the aircraft when ON, or holds your free-orbit angle when OFF.
+
 ## v0.5.2
 
 - **Fixed: X-56 Rhino Stick axis & POV hat mapping in the VIper Launcher UI (`viper_remove_flight_ceiling.ui.html`).**
