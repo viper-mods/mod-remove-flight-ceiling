@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.6.4-beta.7
+
+- **Fixed: >1,900 m plane flip eliminated + smooth, fast high-altitude climb with full control.**
+  - Removed `high_alt_control_torque` (which multiplied angular acceleration by aircraft mass into `Plane_ApplyAngularTorque`, causing an instant flip above `1,900 m`), while keeping Hook #17 (`CeilingLimitAction`, `0x00B8_5580`) that resolved the control lockout and boosting smooth linear climb restoration (`32 m/s²` fwd + `1.05g` upright lift).
+- **Fixed: Wet Afterburner breaks straight past Mach 1.3 (`104 m/s`) -> Mach 1.6–1.85+ (`130–148+ m/s`).**
+  - Calls GTA VI's `SetEntityMaxSpeed` (`0x0275_1180`, `300.0 m/s`) directly inside the 60/120 Hz physics solver whenever Wet AB is active and increases Wet AB drag-overcoming thrust (`wet_ab_accel_mps2`) so Lazer accelerates cleanly past `Mach 1.3` to `Mach 1.6–1.85+`.
+- **Fixed: DualSense Wet Afterburner visual plume now fires identically to HOTAS.**
+  - `ab_vfx_hook` now forces `comp46+0x254 |= 0x10` whenever `AB_WET_ACTIVE` is true (whether flying on DualSense or HOTAS), instead of gating the visual plume on `CFG_AB_SWITCH`.
+- **Fixed: 360° fuselage-centered Mach 1 shock cone (replaced wing-only `cond_vfx_hook`).**
+  - Stopped driving GTA VI's wing-surface condensation emitter from `cond_vfx_hook`; instead spawns a 2-ring, 8-point translucent white Prandtl-Glauert shock cone directly around the mid-fuselage behind the canopy via `PTFX_TRIGGER`, 100% synced to the `FIRE::ADD_EXPLOSION` sonic boom.
+- **Fixed: 3D visual Flaps & Airbrakes hook added on main per-frame skeleton pose worker (`skel_main`, `0x02BB_4390`).**
+  - Added Hook #18 (`0x02BB_4390`) alongside `skel_veh` (`0x0032_9710`) and `skel_sync` (`0x04DA_5670`) with the verified `crSkeleton` `bone_to_slot` (`+ total * 2`) offset so `airbrake=[2, 5]` and `aileron=[140, 154]` deflect on every rendered frame.
+- **Fixed: `No Weapon Camera Zoom` now locks gameplay camera FOV (`g_GameplayCamDirector + 0x1D0`) against weapon zoom-in.**
+  - Prevents GTA VI's follow-vehicle camera from narrowing FOV when selecting or firing cannons/missiles on Lazer and other armed aircraft.
+
 ## v0.6.4-beta.6
 
 - **Fixed: Full pitch/roll/yaw control authority restored above `1,900 m` (no more control lockout!).**
