@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.6.4-beta.1
+
+- **Fixed: High-altitude complete loss of control / aircraft freezing in place.**
+  - `air_density_ceil_hook` (`0x0018_F670`) now returns GTA VI's exact below-ceiling sentinel (`-1.0f`) instead of `0.0f` ("at ceiling").
+  - Disabled the legacy v0.1.0 fake-velocity `set_velocity` pusher in `flight.rs` at `ClimbBoost::Normal (1x)` whenever root ceiling detours (`ceil_dens` & `ceil_z`) are active, preventing it from forcing artificial upward `vel.z` into high-altitude physics bounds and overriding nose-down pitch inputs on both HOTAS and DualSense.
+- **Fixed: Mach shock vapor cone placement + real audible Sonic Boom sound.**
+  - Removed the `COND_APPLY_CMD_RVA` wingtip-contrail trigger from `cond_vfx_hook` (which spawned a continuous contrail trailing from the right wingtip) and replaced it with symmetric, short-lived, non-trailing expanding condensation puffs around the mid-fuselage & wing-roots.
+  - Added hysteresis (`step_mach_boom_hysteresis`, re-arming below `0.92 * mach`) and a procedurally synthesized F/A-18 N-wave double-crack + sub-bass shockwave rumble sonic boom played asynchronously via `winmm.dll::PlaySoundA` alongside native condensation audio and camera shake.
+- **Fixed: 3D visual Flaps & Airbrakes geometry animation.**
+  - Fixed GTA VI bone JOAAT hashes (`flap_l = 0xEE6E598F`, `flap_r = 0x79E1F074`, `flaps_l = 0x8E93D3F2`, `flaps_r = 0x8E36D33C`, `airbrake_l = 0x85BD3B59`, `airbrake_r = 0xCCBDC959`, `spoiler = 0x8CB81681`, `aileron_l = 0x5D3A982F`, `aileron_r = 0xCBF1F588`).
+  - Added direct 60 Hz `crSkeleton` `TransformV` local/object bone pitch rotation (`apply_3d_surface_bones`) alongside `SetBoneAngle`, with automatic symmetric flaperon/spoiler fallback on `aileron_l/r` for fighters without dedicated flap/airbrake bones (`Lazer`, `jet2`).
+- **Fixed: `Fly with HOTAS` deactivating after exiting Pause/Start menu or reload.**
+  - `State::load` no longer lets a default `hotas_fly=false` in `viper.toml` downgrade an already-enabled in-game `hotas.fly=true` on config rev sync.
+  - `flyloop::tick` keeps HID handles open across Pause/Start menu transitions and never overwrites cached non-zero `ActionState` pointers with `0` if `state_of` transiently returns `0`.
+- **Fixed: F-18 G-Limiter Override (`glim_override`) maneuverability authority.**
+  - Holding/toggling G-Limiter Override now boosts raw pilot pitch/roll/yaw inputs (`1.45x`) in `solver_hook` AND amplifies primary aerodynamic control-surface deflections (`1.40x`) in `surf_deflect_hook` alongside clearing FBW auto-level flags (`aero+0x288`, `Comp19+0x10 bit 0x04`), with live edge logging for stick paddle confirmation.
+
 ## v0.6.3
 
 - **Fixed: Scaleform Instrument Panel HUD strictly restricted to Aircraft.**

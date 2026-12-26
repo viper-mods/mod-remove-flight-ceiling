@@ -191,8 +191,19 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
         }
     }
 
-    // Above 700m (and especially past the ~850m vanilla ceiling), counter the game's
-    // lift decay and downward ceiling clamping while respecting pilot throttle/pitch.
+    // When our root flight-ceiling detours (`ceil_dens` returning -1.0f + `ceil_z` returning
+    // 100,000m) are active, GTA VI's native aerodynamics fly cleanly at all altitudes without any
+    // ceiling stall or lift decay. At `ClimbBoost::Normal (1x)`, do NOT run the legacy v0.1.0
+    // `set_velocity` pusher — forcing artificial `vel.z > 0` every 16ms pins aircraft against
+    // high-altitude physics bounds and overrides nose-down pitch inputs!
+    let root_bypass_active = systems::root_ceiling_active();
+    if root_bypass_active && boost == ClimbBoost::Normal {
+        return Ok(Flow::Continue);
+    }
+
+    // Legacy fallback (if root detours aren't installed) OR explicit Fast (2x) / Stratosphere (3x)
+    // climb boost: apply gentle thrust strictly along the aircraft's nose vector when climbing,
+    // never fighting pilot nose-down pitch inputs.
     let Ok(mut vel) = veh.velocity() else {
         return Ok(Flow::Continue);
     };
@@ -211,19 +222,26 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
     let pitch_input = controls::value(g, CTRL_FLY_PITCH_UD);
     let handbrake = controls::pressed(g, CTRL_VEH_HANDBRAKE);
 
-    // Ramp compensation smoothly from 700m -> 850m+ so flying feels natural.
     let zone_factor =
         ((pos.z - CEILING_GUARD_Z) / (VANILLA_CEILING_Z - CEILING_GUARD_Z)).clamp(0.2, 1.0);
     let mult = boost.multiplier();
 
     let mut adjusted = false;
-
-    // 1. Counteract forced nose-down/sink ceiling push when aircraft is upright and throttled.
-    if throttle > 0.05 || fwd.z > 0.05 || handbrake {
+    if root_bypass_active {
+        // Explicit Fast (2x) or Stratosphere (3x) boost: add clean forward thrust only when
+        // throttled and NOT pitching nose-down.
+        let extra = (mult - 1.0).max(0.0);
+        if extra > 0.0 && throttle > 0.15 && fwd.z > -0.05 && pitch_input <= 0.25 {
+            let fwd_boost = (0.45 * throttle * extra).min(2.2);
+            vel.x += fwd.x * fwd_boost;
+            vel.y += fwd.y * fwd_boost;
+            vel.z += fwd.z * fwd_boost;
+            adjusted = true;
+        }
+    } else if throttle > 0.05 || fwd.z > 0.05 || handbrake {
         let climb_drive =
             (throttle * 0.7 + fwd.z.max(0.0) * 0.8 + if handbrake { 0.4 } else { 0.0 })
                 .clamp(0.0, 1.5);
-        // Apply upward lift along world Z and aircraft up/forward vectors to defeat ceiling drag.
         let lift_z = (1.65 * climb_drive * zone_factor * mult).min(8.5);
         let fwd_thrust = (0.75 * throttle * zone_factor * mult).min(4.5);
 
@@ -231,14 +249,11 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
         vel.y += fwd.y * fwd_thrust;
         vel.z += lift_z + fwd.z * fwd_thrust + up.z.max(0.0) * (0.45 * zone_factor);
 
-        // If the game's ceiling limiter tried to clamp vertical velocity negative while climbing,
-        // restore a clean positive climb rate.
-        if (fwd.z > 0.08 || throttle > 0.45 || pitch_input < -0.15) && vel.z < 12.0 * mult {
+        if (fwd.z > 0.08 || pitch_input < -0.15) && vel.z < 12.0 * mult {
             vel.z = (vel.z + 2.5 * mult).min(45.0 * mult);
         }
         adjusted = true;
     } else if pos.z >= VANILLA_CEILING_Z - 25.0 && vel.z < -2.0 && fwd.z >= -0.15 {
-        // Level flight above the ceiling: prevent sudden artificial gravity drop when cruising.
         vel.z += 1.2 * zone_factor;
         adjusted = true;
     }

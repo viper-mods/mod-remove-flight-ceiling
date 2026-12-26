@@ -547,15 +547,27 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
         Some((Craft::Heli, _)) => 2,
         None => 0,
     };
-    if f.cfg.enabled && !f.hooks_tried {
-        f.hooks_tried = true;
-        f.hooks_line = inject::install();
-        viper::log!("aircraft-tools: HOTAS flight: {}", f.hooks_line);
+    if f.cfg.enabled {
+        // Ensure HID handles & reader thread stay alive even after Pause/Start menu transitions.
+        if hid::available() && !hid::is_open() {
+            hid::set_keep_open(true);
+            hid::ensure_open();
+            start_thread();
+        }
+        if !f.hooks_tried {
+            f.hooks_tried = true;
+            f.hooks_line = inject::install();
+            viper::log!("aircraft-tools: HOTAS flight: {}", f.hooks_line);
+        }
     }
     if code != 0 {
-        // Bindings move with the control scheme (pad / keyboard): resolve every run.
+        // Bindings move with the control scheme (pad / keyboard): resolve every run, but NEVER
+        // clobber a valid non-zero ActionState with 0 during Pause/Start menu scheme transitions!
         for (i, id) in inject::SLOT_IDS.iter().enumerate() {
-            inject::set_state(i, inject::state_of(*id));
+            let st = inject::state_of(*id);
+            if st != 0 {
+                inject::set_state(i, st);
+            }
         }
     }
     CRAFT.store(code, Release);
@@ -674,9 +686,21 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
             // F-18 G-Limiter Override (Stick Paddle: hold or toggle).
             if f.cfg.mod_buttons[ModAction::GlimOverride as usize].is_some() {
                 if f.cfg.sys_glim_hold {
-                    systems::set_glim_override(held(ModAction::GlimOverride));
+                    let down = held(ModAction::GlimOverride);
+                    let was = (prev & ModAction::GlimOverride.bit()) != 0;
+                    systems::set_glim_override(down);
+                    if down != was {
+                        viper::log!(
+                            "aircraft-tools: G-Limiter Override (Stick Paddle) {}",
+                            if down { "ACTIVE" } else { "RELEASED" }
+                        );
+                    }
                 } else if rising(ModAction::GlimOverride) {
                     let on = systems::toggle_glim_override();
+                    viper::log!(
+                        "aircraft-tools: G-Limiter Override toggled -> {}",
+                        if on { "ACTIVE" } else { "OFF" }
+                    );
                     let _ = g.notify(if on { "G-Limiter: OVERRIDE (FBW OFF)" } else { "G-Limiter: NORMAL (FBW ON)" });
                 }
             }
