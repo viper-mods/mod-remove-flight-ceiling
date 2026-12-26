@@ -171,6 +171,14 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
     // Thrust Reversers, Mach cone speed tracking) whenever piloting a plane.
     systems::physics_step(g, &veh);
 
+    // Uncap vehicle/entity max speed at ANY altitude while Wet Afterburner is active so fighter
+    // jets can smoothly accelerate past Mach 1.5 (120-150 m/s) even at sea level!
+    if systems::wet_ab_active() {
+        if let Ok(h) = veh.handle() {
+            native_uncap_speed(g, h);
+        }
+    }
+
     if !ceiling_active {
         return Ok(Flow::Continue);
     }

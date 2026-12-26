@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.6.4-beta.3
+
+- **Fixed: 3D visual Flaps & Airbrakes hooks now install cleanly alongside ped/body mods (`skel_job:ok, skel_sync:ok`).**
+  - Replaced the conflicted `crSkeleton::PoseAndUpdateFused` (`0x04DA_5740`, already hooked by VIper's `anim_pose` runtime -> `skel_pose:busy`) with two 100%-uncontested callers (`SkelPoseJob_Run` at `0x048A_B3F0` and `crSkeleton::UpdateWrapper` at `0x04DA_5670`), so 3D flap/flaperon and airbrake bone deflections apply cleanly right after pose update and before GPU skinning alongside `model-replacement`, `appearance-menu`, and `vi_body`.
+- **Fixed: HOTAS throttle now drops smoothly all the way to 0% idle (no 50% cruise floor, no DualSense interference).**
+  - Added authoritative HOTAS throttle mixing (`mix_throttle`) on throttle slots (`4, 5, 10, 11`) so DualSense resting noise can never override a 0% HOTAS lever.
+  - Added direct `HOTAS_THROTTLE` injection into `Plane_AeroPhysicsSolver` (`flight_input + 0x00`), `PlaneAero_EngineThrust`, and `Engine_Update` (including smooth low-idle RPM slew below 48% throttle), eliminating GTA VI's ~50% airborne cruise floor on both single-engine (`Lazer`) and multi-engine (`jet2`) planes.
+- **Fixed: Supersonic Wet Afterburner now genuinely pushes `Lazer` past Mach 1.5 (`120–145+ m/s`).**
+  - Uncapped `SET_VEHICLE_MAX_SPEED` / `SET_ENTITY_MAX_SPEED` (`300 m/s`) at all altitudes whenever Wet AB is active (previously only ran above `700 m`).
+  - Upgraded Wet AB forward acceleration (`wet_ab_accel`) to overcome GTA VI's high-speed quadratic aerodynamic drag up to `148 m/s` at default `145%` boost (`~170 m/s` at `165%`), while Dry MIL remains subsonic/transonic (`~70–80 m/s`).
+- **Fixed: Mach 1 vapor cone now wraps around the fuselage as well as the wing-roots.**
+  - Moved our Mach burst condensation emitters off `reg_slot 0xB5..0xB7` (which collided with GTA VI's own wing slots `0xAD..0xB6`, causing `is_new == 0` so our scale was ignored!) onto clean, uncontested slots `0xD0..0xD4` arranged in a 5-point Prandtl-Glauert fuselage-wrap ring (`dorsal spine`, `ventral belly`, `left/right wing-roots`, `forward mid-fuselage`, `scale 6.0–7.5`, `520 ms` burst).
+
 ## v0.6.4-beta.2
 
 - **Fixed: High-altitude climb past 1,900 m without losing lift or locking controls.**

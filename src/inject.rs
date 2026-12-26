@@ -179,6 +179,16 @@ pub fn mix(game: f32, hotas: Option<f32>) -> (f32, bool) {
     }
 }
 
+/// Authoritative mix for HOTAS throttle slots (`4, 5, 10, 11`): whenever the HOTAS throttle lever
+/// is active (`Some(h)`), it owns the throttle unconditionally so a resting/drifting DualSense
+/// trigger can never override a 0% idle HOTAS lever.
+pub fn mix_throttle(game: f32, hotas: Option<f32>) -> (f32, bool) {
+    match hotas {
+        Some(h) => (h, true),
+        None => (game, false),
+    }
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod imp {
     use super::*;
@@ -239,7 +249,12 @@ mod imp {
             for i in 0..used_slots() {
                 if STATES[i].load(Relaxed) == s {
                     let bits = VALUES[i].load(Relaxed);
-                    let (out, swapped) = mix(raw, (bits != NONE).then(|| f32::from_bits(bits)));
+                    let hotas_val = (bits != NONE).then(|| f32::from_bits(bits));
+                    let (out, swapped) = if matches!(i, 4 | 5 | 10 | 11) {
+                        mix_throttle(raw, hotas_val)
+                    } else {
+                        mix(raw, hotas_val)
+                    };
                     v = out;
                     #[cfg(feature = "test-hook")]
                     {
@@ -577,6 +592,13 @@ mod tests {
         assert_eq!(mix(-0.8, Some(0.4)), (-0.8, false), "the pad pushed further wins");
         assert_eq!(mix(0.3, None), (0.3, false));
         assert_eq!(mix(0.0, Some(0.0)), (0.0, true));
+    }
+
+    #[test]
+    fn throttle_mix_is_authoritative_over_pad_noise() {
+        assert_eq!(mix_throttle(0.50, Some(0.0)), (0.0, true));
+        assert_eq!(mix_throttle(0.85, Some(0.25)), (0.25, true));
+        assert_eq!(mix_throttle(0.50, None), (0.50, false));
     }
 
     #[test]

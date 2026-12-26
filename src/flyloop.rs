@@ -179,6 +179,7 @@ fn publish(o: &Outputs, craft: Option<Craft>, split_enabled: bool) {
     if is_plane || is_heli {
         systems::set_analog_axes(
             is_plane && split_enabled,
+            if is_plane { o.throttle_up } else { None },
             if is_plane { o.throttle_left } else { None },
             if is_plane { o.throttle_right } else { None },
             if is_plane { o.airbrake_axis } else { None },
@@ -186,7 +187,7 @@ fn publish(o: &Outputs, craft: Option<Craft>, split_enabled: bool) {
             if is_heli { o.rotor_rpm_axis } else { None },
         );
     } else {
-        systems::set_analog_axes(false, None, None, None, None, None);
+        systems::set_analog_axes(false, None, None, None, None, None, None);
     }
     inject::set_pad(o.pad);
     LAST_PAD.store(o.pad, Relaxed);
