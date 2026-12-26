@@ -167,7 +167,10 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
         return Ok(Flow::Continue);
     };
 
-    // Always run 16 ms Flight Systems physics step (Wet AB boost, Airbrake drag, Flaps lift/drag,
+    // Sync climb boost multiplier (`1.0 / 2.0 / 3.0`) to 60Hz native physics solver hook.
+    systems::set_climb_boost_mult(boost.multiplier());
+
+    // Always run 16 ms Flight Systems physics step (Airbrake drag, Flaps lift/drag,
     // Thrust Reversers, Mach cone speed tracking) whenever piloting a plane.
     systems::physics_step(g, &veh);
 
@@ -200,13 +203,11 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
     }
 
     // When our root flight-ceiling detours (`ceil_dens` returning -1.0f + `ceil_z` returning
-    // 100,000m) are active, GTA VI's native aerodynamics fly cleanly past 700m without ceiling
-    // lockouts. Above 1,200m, GTA VI's atmosphere still gradually thins lift/thrust (topping out
-    // a Lazer around ~1,900m). Apply smooth high-altitude thrust & wing-lift compensation strictly
-    // along the aircraft's nose (`fwd`) & lift (`up`) vectors ONLY when actively throttled and
-    // NOT pitching nose-down — never forcing artificial `vel.z > 0` against pilot pitch inputs!
+    // 100,000m) are active, `systems::solver_hook` applies high-altitude sea-level thrust &
+    // upright wing-lift restoration at exact 60Hz/120Hz physics rate via `Plane_ApplyLinearForce`
+    // (`0x002C_9260`), so we don't need low-rate `set_velocity` nudges here!
     let root_bypass_active = systems::root_ceiling_active();
-    if root_bypass_active && boost == ClimbBoost::Normal && pos.z < 1_000.0 {
+    if root_bypass_active {
         return Ok(Flow::Continue);
     }
 

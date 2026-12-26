@@ -227,6 +227,8 @@ static MACH_BOOM_ARMED: AtomicBool = AtomicBool::new(true);
 static MACH_LAST_BOOM_MS: AtomicU64 = AtomicU64::new(0);
 static MACH_VAPOR_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 static BONE_DUMP_DONE: AtomicBool = AtomicBool::new(false);
+static SKEL_APPLY_LOGGED: AtomicBool = AtomicBool::new(false);
+static CLIMB_BOOST_MULT: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0f
 static PLAYER_PLANE_SKEL: AtomicUsize = AtomicUsize::new(0);
 static CACHED_AB_BONES: [AtomicI32; 3] = [const { AtomicI32::new(-1) }; 3];
 static CACHED_FLAP_BONES: [AtomicI32; 4] = [const { AtomicI32::new(-1) }; 4];
@@ -650,11 +652,12 @@ pub fn apply_config(cfg: SysConfig) {
     }
 }
 
-/// Computes per-tick forward speed increment (`m/s`) for Wet Afterburner so fighter jets
-/// overcome GTA VI's quadratic aerodynamic drag and accelerate smoothly past Mach 1.5
-/// (`120–148 m/s` at default `145%` boost, up to `170 m/s` at `165%`).
-pub fn wet_ab_accel(speed_ms: f32, boost_pct: u8, dt: f32) -> f32 {
-    if !speed_ms.is_finite() || !dt.is_finite() || dt <= 0.0 {
+/// Computes continuous forward acceleration (`m/s²`) for Wet Afterburner inside GTA VI's
+/// 60/120 Hz `Plane_AeroPhysicsSolver` (`Plane_ApplyLinearForce`), overcoming quadratic
+/// aerodynamic drag so jets surge smoothly past Mach 1.5 (`120–148 m/s` at default `145%`,
+/// up to `170 m/s` at `165%`).
+pub fn wet_ab_accel_mps2(speed_ms: f32, boost_pct: u8) -> f32 {
+    if !speed_ms.is_finite() {
         return 0.0;
     }
     let bp = boost_pct.clamp(115, 165);
@@ -662,10 +665,59 @@ pub fn wet_ab_accel(speed_ms: f32, boost_pct: u8, dt: f32) -> f32 {
     if speed_ms >= target_top {
         return 0.0;
     }
-    let boost_frac = ((bp.saturating_sub(100)) as f32 / 100.0).clamp(0.15, 0.70);
-    let headroom = ((target_top - speed_ms) / target_top).clamp(0.08, 1.0);
-    // Base surge + quadratic-drag counteraction term (`0.44 * v`) so Lazer pulls cleanly past Mach 1.5!
-    ((36.0 + 0.44 * speed_ms.max(0.0)) * boost_frac * headroom * dt).min(3.5)
+    let v = speed_ms.max(0.0);
+    let boost_scale = ((bp.saturating_sub(100)) as f32 / 45.0).clamp(0.45, 1.55);
+    let headroom = ((target_top - v) / 35.0).clamp(0.0, 1.0);
+    // Overcomes GTA VI's quadratic drag (`~0.003 * v²`) + provides crisp supersonic acceleration!
+    ((34.0 + 0.0036 * v * v) * boost_scale * headroom).clamp(0.0, 95.0)
+}
+
+/// Computes continuous Dry MIL subsonic governor deceleration (`m/s²`) inside `solver_hook`
+/// when 2-stage Afterburner Switch is active and Wet AB is OFF: caps cleanly around
+/// `Mach 0.90–0.94` (`~72–75 m/s`) so jets cannot break Mach 1 without Wet Afterburner.
+pub fn dry_mil_decel_mps2(speed_ms: f32, mach_speed: f32) -> f32 {
+    if !speed_ms.is_finite() || !mach_speed.is_finite() || mach_speed < 40.0 {
+        return 0.0;
+    }
+    let cap = mach_speed * 0.90;
+    if speed_ms <= cap {
+        return 0.0;
+    }
+    let excess = speed_ms - cap;
+    (excess * 3.2 + 6.0).min(65.0)
+}
+
+/// Computes continuous high-altitude sea-level thrust & upright wing-lift restoration (`m/s²`)
+/// inside `solver_hook` above `1,000 m`, reaching 100% by `1,700 m` (well before GTA VI's
+/// `~1,900 m` thin-air stall wall) while preserving instant nose-down dive authority.
+pub fn high_alt_force_accel(
+    alt_z: f32,
+    speed_ms: f32,
+    throttle: f32,
+    fwd_z: f32,
+    up_z: f32,
+    climb_mult: f32,
+) -> (f32, f32) {
+    if !alt_z.is_finite() || !speed_ms.is_finite() || !throttle.is_finite() || alt_z < 1_000.0 {
+        return (0.0, 0.0);
+    }
+    if throttle <= 0.15 || fwd_z <= -0.15 {
+        return (0.0, 0.0);
+    }
+    let alt_factor = ((alt_z - 1_000.0) / 700.0).clamp(0.0, 1.0);
+    let extra = (climb_mult - 1.0).max(0.0);
+    let headroom = (1.0 - (speed_ms.max(0.0) / 215.0).clamp(0.0, 1.0)).max(0.15);
+    let thr = throttle.clamp(0.0, 1.0);
+    let fwd_accel = ((24.0 * alt_factor + 12.0 * extra) * thr * headroom).min(48.0);
+    let up_accel = (9.8 * 0.96 * alt_factor * thr * up_z.clamp(0.0, 1.0)).min(10.5);
+    (fwd_accel, up_accel)
+}
+
+/// Syncs `ClimbBoost` multiplier (`1.0 / 2.0 / 3.0`) to the 60 Hz physics solver hook.
+pub fn set_climb_boost_mult(mult: f32) {
+    if mult.is_finite() {
+        CLIMB_BOOST_MULT.store(mult.clamp(1.0, 3.0).to_bits(), Relaxed);
+    }
 }
 
 /// True while Wet Afterburner is actively firing on the player's jet.
@@ -679,6 +731,7 @@ pub fn is_jet_active() -> bool {
 }
 
 /// Live pilot throttle (`0.0..=1.0`) from HOTAS lever or last `Plane_AeroPhysicsSolver` frame.
+#[allow(dead_code)]
 pub fn pilot_throttle() -> f32 {
     let ht = HOTAS_THROTTLE.load(Relaxed);
     if ht != NONE_F32 {
@@ -693,21 +746,6 @@ pub fn pilot_throttle() -> f32 {
     } else {
         0.0
     }
-}
-
-/// Smooth aerodynamic Dry MIL speed governor (`m/s` deceleration per tick) when 2-stage
-/// Afterburner Switch is active and Wet AB is OFF: keeps Dry MIL cleanly subsonic
-/// (`~Mach 0.90–0.94`) so jets cannot break Mach 1 without engaging Wet Afterburner.
-pub fn dry_mil_drag(speed_ms: f32, mach_speed: f32, dt: f32) -> f32 {
-    if !speed_ms.is_finite() || !mach_speed.is_finite() || !dt.is_finite() || dt <= 0.0 || mach_speed < 40.0 {
-        return 0.0;
-    }
-    let cap = mach_speed * 0.90;
-    if speed_ms <= cap {
-        return 0.0;
-    }
-    let excess = speed_ms - cap;
-    ((excess * 1.8 + 4.0) * dt).min(excess * 0.6)
 }
 
 pub fn set_analog_axes(
@@ -1209,6 +1247,7 @@ pub fn update_player_aircraft(g: &Game<'_>, plane_addr: Option<usize>, heli_addr
         TAKEOFF_SLOW_MS.store(0, Relaxed);
         WING_DUMP_DONE.store(false, Relaxed);
         BONE_DUMP_DONE.store(false, Relaxed);
+        SKEL_APPLY_LOGGED.store(false, Relaxed);
         PLAYER_PLANE_SKEL.store(0, Release);
         CACHED_AB_COUNT.store(0, Relaxed);
         CACHED_FLAP_COUNT.store(0, Relaxed);
@@ -1572,7 +1611,9 @@ pub fn physics_step(g: &Game<'_>, veh: &Vehicle<'_>) {
     let mut changed = false;
     let fwd_speed = vel.x * fwd.x + vel.y * fwd.y + vel.z * fwd.z;
 
-    // 4. Wet Afterburner extra acceleration.
+    // 4. Wet Afterburner & Dry MIL propulsion forces now run at exact 60/120 Hz physics rate
+    // inside `solver_hook` via GTA VI's native `Plane_ApplyLinearForce` (`0x002C_9260`), so
+    // script-timer rate never throttles supersonic acceleration or high-altitude climb!
     let num_eng = NUM_ENGINES.load(Relaxed);
     let off_mask = ENG_OFF_MASK.load(Relaxed);
     let active_engines = if num_eng == 0 {
@@ -1582,26 +1623,6 @@ pub fn physics_step(g: &Game<'_>, veh: &Vehicle<'_>) {
     };
     let rev_on = REV_THRUST_ON.load(Relaxed);
     let taxi_rev = TAXI_REV_ON.load(Relaxed);
-    if AB_WET_ACTIVE.load(Relaxed) && !rev_on && !taxi_rev && active_engines > 0 {
-        let accel = wet_ab_accel(speed, CFG_AB_BOOST.load(Relaxed), dt);
-        if accel > 0.0 {
-            vel.x += fwd.x * accel;
-            vel.y += fwd.y * accel;
-            vel.z += fwd.z * accel;
-            changed = true;
-        }
-    } else if CFG_AB_SWITCH.load(Relaxed) && is_jet && !rev_on && !taxi_rev && speed > 5.0 {
-        // Dry MIL subsonic governor: prevents breaking Mach 1 without engaging Wet Afterburner!
-        let mach = CFG_MACH_SPEED.load(Relaxed) as f32;
-        let decel = dry_mil_drag(speed, mach, dt);
-        if decel > 0.0 {
-            let inv = 1.0 / speed;
-            vel.x -= vel.x * inv * decel;
-            vel.y -= vel.y * inv * decel;
-            vel.z -= vel.z * inv * decel;
-            changed = true;
-        }
-    }
 
     // 5. Airbrake aerodynamic drag.
     let abrk = effective_airbrake();
@@ -1925,14 +1946,13 @@ mod imp {
         0xc5, 0xf8, 0x29, 0x7c, 0x24, 0x40,
     ];
 
-    // Hook 15 & 16: Uncontested callers of `crSkeleton::PoseAndUpdateFused` (`0x04DA_5740`,
-    // which is reserved by VIper's `anim_pose` runtime). Hooking BOTH the async skeleton job
-    // worker (`SkelPoseJob_Run`, `0x048A_B3F0`) and the synchronous wrapper (`0x04DA_5670`)
-    // guarantees zero conflict with ped/body mods while rotating `airbrake_l/r`, `flap_l/r`,
-    // and symmetric `aileron_l/r` flaperon bones RIGHT AFTER pose update & BEFORE GPU skinning!
-    const SKEL_JOB_RVA: u32 = 0x048A_B3F0;
-    const SKEL_JOB_PROLOGUE: [u8; 15] = [
-        0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8b, 0x41, 0x40,
+    // Hook 15 & 16: Uncontested callers of `crSkeleton::PoseAndUpdateFused` (`0x04DA_5740`).
+    // `0x0032_9710` (`skel_veh`, vehicle skeleton pose wrapper where `skel = [rcx + 0x00]`) and
+    // `0x04DA_5670` (`skel_sync`, sync wrapper) are 100% uncontested alongside ped/body mods
+    // (replacing `0x048A_B3F0` which conflicted with ped mods as `skel_job:busy`).
+    const SKEL_VEH_RVA: u32 = 0x0032_9710;
+    const SKEL_VEH_PROLOGUE: [u8; 14] = [
+        0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8b, 0x79, 0x08, 0x48, 0x89, 0xce,
     ];
     const SKEL_SYNC_RVA: u32 = 0x04DA_5670;
     const SKEL_SYNC_PROLOGUE: [u8; 19] = [
@@ -1941,6 +1961,11 @@ mod imp {
     ];
 
     // Helper game function RVAs (called, not hooked):
+    const APPLY_LINEAR_FORCE_RVA: usize = 0x002C_9260; // Plane_ApplyLinearForce(force_vec4*, veh*)
+    const GET_POS_RVA: usize = 0x04DC_3790;            // DecodeQuantizedPos(in_q16*, out_vec4*)
+    const COMP13_PHYS_GET_RVA: usize = 0x050B_B780;    // Physics component getter (comp_id -> comp13*)
+    const GET_MASS_RVA: usize = 0x04DD_13D0;           // phInst_GetMass([comp13 + 8] -> f32)
+    const GET_VEL_RVA: usize = 0x04E4_0A00;            // Comp13_GetVelocity(comp13*, out_vec4*)
     const COMP12_GET_RVA: usize = 0x04EC_2D10;
     const COMP13_OBJ_GET_RVA: usize = 0x0536_ABF0;
     const COMP18_GET_RVA: usize = 0x0505_72A0;
@@ -1982,15 +2007,19 @@ mod imp {
     static TRAMP_GET_CEILING_Z: AtomicUsize = AtomicUsize::new(0);
     static TRAMP_SURF_DEFLECT: AtomicUsize = AtomicUsize::new(0);
     static TRAMP_PROP_SPIN: AtomicUsize = AtomicUsize::new(0);
-    static TRAMP_SKEL_JOB: AtomicUsize = AtomicUsize::new(0);
+    static TRAMP_SKEL_VEH: AtomicUsize = AtomicUsize::new(0);
     static TRAMP_SKEL_SYNC: AtomicUsize = AtomicUsize::new(0);
     static OURS: AtomicU32 = AtomicU32::new(0);
 
     type SolverFn = unsafe extern "system" fn(*mut u8, *mut u8, *mut u8, *mut u8);
     type SurfDeflectFn = unsafe extern "system" fn(*mut u8, *mut u8, *mut u8);
     type PropSpinFn = unsafe extern "system" fn(*mut u8, *mut u8, f32, f32, u8);
-    type SkelJobFn = unsafe extern "system" fn(*mut u8) -> u8;
+    type SkelVehFn = unsafe extern "system" fn(*mut u8);
     type SkelSyncFn = unsafe extern "system" fn(*mut u8, *mut u8, *mut u8);
+    type ApplyLinearForceFn = unsafe extern "system" fn(*const [f32; 4], *mut u8);
+    type GetPosFn = unsafe extern "system" fn(*const u8, *mut [f32; 4]);
+    type GetMassFn = unsafe extern "system" fn(*const u8) -> f32;
+    type GetVelFn = unsafe extern "system" fn(*const u8, *mut [f32; 4]);
     type Comp39GetEngFn = unsafe extern "system" fn(*mut u8, i32) -> *mut u8;
     type SetBoneAngleFn = unsafe extern "system" fn(*mut u8, i32, f32, u8);
     type AirfoilsFn = unsafe extern "system" fn(i32, *mut u8, *const u8, *const u8);
@@ -2478,11 +2507,14 @@ mod imp {
         }
     }
 
-    // --- Hook 15 & 16: Uncontested post-pose skeleton hooks (0x048A_B3F0 & 0x04DA_5670) --------
-    unsafe fn apply_plane_skel_deflections(skel: *mut u8) {
+    // --- Hook 15 & 16: Uncontested post-pose skeleton hooks (0x0032_9710 & 0x04DA_5670) --------
+    unsafe fn apply_plane_skel_deflections(skel: *mut u8, source: &str) {
         let pskel = PLAYER_PLANE_SKEL.load(Acquire);
         if pskel == 0 || skel as usize != pskel {
             return;
+        }
+        if !SKEL_APPLY_LOGGED.swap(true, AcqRel) {
+            viper::log!("aircraft-tools: 3D surface pose hook active via {source} (skel={:#x})", pskel);
         }
         let brk = effective_airbrake();
         let flp = effective_flaps();
@@ -2532,23 +2564,22 @@ mod imp {
         }
     }
 
-    unsafe extern "system" fn skel_job_hook(job: *mut u8) -> u8 {
-        let t = TRAMP_SKEL_JOB.load(Acquire);
-        let ret = core::mem::transmute::<usize, SkelJobFn>(t)(job);
-        if !job.is_null() {
-            let skel = job.add(0x30).cast::<*mut u8>().read_unaligned();
+    unsafe extern "system" fn skel_veh_hook(ctx: *mut u8) {
+        let t = TRAMP_SKEL_VEH.load(Acquire);
+        core::mem::transmute::<usize, SkelVehFn>(t)(ctx);
+        if !ctx.is_null() {
+            let skel = ctx.cast::<*mut u8>().read_unaligned();
             if !skel.is_null() {
-                apply_plane_skel_deflections(skel);
+                apply_plane_skel_deflections(skel, "skel_veh");
             }
         }
-        ret
     }
 
     unsafe extern "system" fn skel_sync_hook(ctx: *mut u8, skel: *mut u8, flag: *mut u8) {
         let t = TRAMP_SKEL_SYNC.load(Acquire);
         core::mem::transmute::<usize, SkelSyncFn>(t)(ctx, skel, flag);
         if !skel.is_null() {
-            apply_plane_skel_deflections(skel);
+            apply_plane_skel_deflections(skel, "skel_sync");
         }
     }
 
@@ -2691,11 +2722,21 @@ mod imp {
                 flight_input.cast::<f32>().read_unaligned()
             };
             LAST_THROTTLE.store(base_thr.to_bits(), Relaxed);
-            let wet = CFG_AB_SWITCH.load(Relaxed)
-                && IS_JET.load(Relaxed)
-                && AB_SWITCH_ON.load(Relaxed)
+            let is_jet = IS_JET.load(Relaxed);
+            let ab_switch_cfg = CFG_AB_SWITCH.load(Relaxed);
+            // When 2-Stage Afterburner Switch is ON (HOTAS button bound or menu enabled):
+            // Wet AB requires AB_SWITCH_ON && throttle > 50%.
+            // When 2-Stage Switch is OFF (e.g. DualSense / gamepad): full throttle (> 85%)
+            // automatically engages supersonic Wet AB on jets!
+            let wet = is_jet
                 && !REV_THRUST_ON.load(Relaxed)
-                && base_thr > 0.50;
+                && !TAXI_REV_ON.load(Relaxed)
+                && !ENGINE_MASTER_OFF.load(Relaxed)
+                && if ab_switch_cfg {
+                    AB_SWITCH_ON.load(Relaxed) && base_thr > 0.50
+                } else {
+                    base_thr > 0.85
+                };
             AB_WET_ACTIVE.store(wet, Relaxed);
 
             // Drive native Airbrake channel (`VehicleControl_SetAirbrake`) + FlightInput +0x1C,
@@ -2772,6 +2813,102 @@ mod imp {
             }
             let turb = sample_turbulence(comp20);
             TURB_BITS.store(turb.to_bits(), Relaxed);
+
+            // Apply 60/120 Hz native physics forces via GTA VI's `Plane_ApplyLinearForce` (`0x002C_9260`):
+            //   1. High-altitude sea-level thrust & upright wing-lift restoration above 1,000m (climbs past 1,900m -> 10,000m+).
+            //   2. Supersonic Wet Afterburner thrust (overcomes quadratic drag -> Mach 1.5–1.85+).
+            //   3. Dry MIL subsonic drag governor (keeps Dry MIL < Mach 1 when 2-Stage AB Switch is ON).
+            let b = base();
+            let comp_id = veh_comp_id(veh);
+            let rev_or_off = ENGINE_MASTER_OFF.load(Relaxed) || REV_THRUST_ON.load(Relaxed) || TAXI_REV_ON.load(Relaxed);
+            let num_eng = NUM_ENGINES.load(Relaxed);
+            let off_mask = ENG_OFF_MASK.load(Relaxed);
+            let active_eng = if num_eng == 0 {
+                1usize
+            } else {
+                (0..num_eng.min(8)).filter(|&i| (off_mask & (1 << i)) == 0).count()
+            };
+            if b != 0 && !rev_or_off && active_eng > 0 {
+                let comp13 = get_comp(COMP13_PHYS_GET_RVA, comp_id);
+                if !comp13.is_null() {
+                    let ph_inst = comp13.add(8).cast::<*const u8>().read_unaligned();
+                    if !ph_inst.is_null() {
+                        let mass = core::mem::transmute::<usize, GetMassFn>(b + GET_MASS_RVA)(ph_inst);
+                        if mass.is_finite() && mass > 50.0 {
+                            let mass = mass.clamp(500.0, 250_000.0);
+                            let mut vel = [0.0f32; 4];
+                            core::mem::transmute::<usize, GetVelFn>(b + GET_VEL_RVA)(comp13, &mut vel);
+                            let spd2 = vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2];
+                            let spd = if spd2 > 1e-4 {
+                                let mut r = spd2;
+                                let mut k = 0;
+                                while k < 6 {
+                                    r = 0.5 * (r + spd2 / r);
+                                    k += 1;
+                                }
+                                r
+                            } else {
+                                0.0
+                            };
+                            let fwd = [
+                                veh.add(0x50).cast::<f32>().read_unaligned(),
+                                veh.add(0x54).cast::<f32>().read_unaligned(),
+                                veh.add(0x58).cast::<f32>().read_unaligned(),
+                            ];
+                            let up = [
+                                veh.add(0x60).cast::<f32>().read_unaligned(),
+                                veh.add(0x64).cast::<f32>().read_unaligned(),
+                                veh.add(0x68).cast::<f32>().read_unaligned(),
+                            ];
+                            let mut fx = 0.0f32;
+                            let mut fy = 0.0f32;
+                            let mut fz = 0.0f32;
+
+                            // 1. High-altitude climb past 1,900 m (when Root Flight Ceiling bypass is ON).
+                            if ROOT_CEILING_PATCHED.load(Relaxed) {
+                                let mut pos = [0.0f32; 4];
+                                core::mem::transmute::<usize, GetPosFn>(b + GET_POS_RVA)(veh.add(0x70), &mut pos);
+                                let base_thr = f32::from_bits(LAST_THROTTLE.load(Relaxed));
+                                let cmult = f32::from_bits(CLIMB_BOOST_MULT.load(Relaxed));
+                                let (fa, ua) = high_alt_force_accel(pos[2], spd, base_thr, fwd[2], up[2], cmult);
+                                if fa > 0.0 || ua > 0.0 {
+                                    fx += (fwd[0] * fa + up[0] * ua) * mass;
+                                    fy += (fwd[1] * fa + up[1] * ua) * mass;
+                                    fz += (fwd[2] * fa + up[2] * ua) * mass;
+                                }
+                            }
+
+                            // 2. Wet AB supersonic thrust vs Dry MIL subsonic governor.
+                            if AB_WET_ACTIVE.load(Relaxed) {
+                                let a = wet_ab_accel_mps2(spd, CFG_AB_BOOST.load(Relaxed));
+                                if a > 0.0 {
+                                    fx += fwd[0] * a * mass;
+                                    fy += fwd[1] * a * mass;
+                                    fz += fwd[2] * a * mass;
+                                }
+                            } else if CFG_AB_SWITCH.load(Relaxed) && IS_JET.load(Relaxed) && spd > 5.0 {
+                                let d = dry_mil_decel_mps2(spd, CFG_MACH_SPEED.load(Relaxed) as f32);
+                                if d > 0.0 {
+                                    let inv = 1.0 / spd;
+                                    fx -= vel[0] * inv * d * mass;
+                                    fy -= vel[1] * inv * d * mass;
+                                    fz -= vel[2] * inv * d * mass;
+                                }
+                            }
+
+                            if (fx * fx + fy * fy + fz * fz) > 1.0 && fx.is_finite() && fy.is_finite() && fz.is_finite() {
+                                #[repr(C, align(16))]
+                                struct AlignedForce([f32; 4]);
+                                let force = AlignedForce([fx, fy, fz, 0.0]);
+                                core::mem::transmute::<usize, ApplyLinearForceFn>(b + APPLY_LINEAR_FORCE_RVA)(
+                                    &force.0,
+                                    veh,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -3390,41 +3527,18 @@ mod imp {
         };
         let frac = burst_frac.max(band_frac);
         let apply = core::mem::transmute::<usize, CondApplyFn>(b + COND_APPLY_CMD_RVA);
-        // 4-point 360-degree fuselage-centered Prandtl-Glauert shock collar on valid GTA VI
-        // vehicle PTFX slots `0xB7..0xBA` (immediately after Lazer's 10 wing slots `0xAD..0xB6`,
-        // where `0xD0..0xD4` was ignored!). Two horizontal discs (dorsal/ventral) + two 90-deg
-        // rolled vertical discs (left/right fuselage) wrap right around the mid-fuselage!
-        const SLOTS: [(u64, [f32; 16], f32, u8); 4] = [
-            // 0xB7: dorsal fuselage spine (horizontal)
-            (0xB7, [
-                1.0, 0.0, 0.0, 0.0,
-                0.0, 1.0, 0.0, 0.0,
-                0.0, 0.0, 1.0, 0.0,
-                0.00, -0.60, 0.65, 1.0,
-            ], 7.5, 0),
-            // 0xB8: right mid-fuselage (rolled +90 deg around Y so condensation wraps vertically!)
-            (0xB8, [
-                0.0, 0.0, 1.0, 0.0,
-                0.0, 1.0, 0.0, 0.0,
-                -1.0, 0.0, 0.0, 0.0,
-                0.45, -0.60, 0.15, 1.0,
-            ], 7.0, 1),
-            // 0xB9: left mid-fuselage (rolled -90 deg around Y)
-            (0xB9, [
-                0.0, 0.0, -1.0, 0.0,
-                0.0, 1.0, 0.0, 0.0,
-                1.0, 0.0, 0.0, 0.0,
-                -0.45, -0.60, 0.15, 1.0,
-            ], 7.0, 0),
-            // 0xBA: ventral fuselage belly (horizontal)
-            (0xBA, [
-                1.0, 0.0, 0.0, 0.0,
-                0.0, 1.0, 0.0, 0.0,
-                0.0, 0.0, 1.0, 0.0,
-                0.00, -0.60, -0.45, 1.0,
-            ], 7.0, 0),
+        // 4 balanced inward-mirrored fuselage emitters on valid vehicle PTFX slots `0xB7..0xBA`
+        // (immediately after Lazer's 10 wing slots `0xAD..0xB6`). GTA VI's condensation PTFX has
+        // a slight internal `+X` extent (flipped by `mirror=1`), so pairing `mirror=0` at `x=-0.35`
+        // with `mirror=1` at `x=+0.35` at realistic `scale 1.7–1.9` and identity orientation centers
+        // the vapor cloud dead-on the mid-fuselage behind the cockpit (never thrown off to the right!).
+        const SLOTS: [(u64, f32, f32, f32, f32, u8); 4] = [
+            (0xB7, -0.35, -0.50,  0.35, 1.9, 0), // dorsal fuselage (right-facing, shifted left -> centers at x=0)
+            (0xB8,  0.35, -0.50,  0.35, 1.9, 1), // dorsal fuselage (left-facing, shifted right -> centers at x=0)
+            (0xB9, -0.35, -0.60, -0.15, 1.7, 0), // ventral fuselage (right-facing, shifted left -> centers at x=0)
+            (0xBA,  0.35, -0.60, -0.15, 1.7, 1), // ventral fuselage (left-facing, shifted right -> centers at x=0)
         ];
-        for (slot, offset_mat, base_scale, mirror) in SLOTS {
+        for (slot, ox, oy, oz, base_scale, mirror) in SLOTS {
             let cmd = CondensationCmd {
                 entity_pool_id: pool_id,
                 _pad04: 0,
@@ -3435,10 +3549,15 @@ mod imp {
                 veh,
                 bone_idx: -1,
                 _pad2c: 0,
-                offset_mat,
+                offset_mat: [
+                    1.0, 0.0, 0.0, 0.0,
+                    0.0, 1.0, 0.0, 0.0,
+                    0.0, 0.0, 1.0, 0.0,
+                    ox,  oy,  oz,  1.0,
+                ],
                 speed_evo: frac,
                 angle_evo: frac,
-                scale: base_scale * (0.80 + 0.35 * frac),
+                scale: base_scale * (0.85 + 0.30 * frac),
                 mirror,
                 _pad7d: [0; 3],
             };
@@ -3778,7 +3897,7 @@ mod imp {
         hook_one!(12, VTOL_SOLVER_RVA, VTOL_SOLVER_PROLOGUE, vtol_solver_hook, TRAMP_VTOL_SOLVER, "vtol_solver");
         hook_one!(13, SURF_DEFLECT_RVA, SURF_DEFLECT_PROLOGUE, surf_deflect_hook, TRAMP_SURF_DEFLECT, "surf_vis");
         hook_one!(14, PROP_SPIN_RVA, PROP_SPIN_PROLOGUE, prop_spin_hook, TRAMP_PROP_SPIN, "prop_spin");
-        hook_one!(15, SKEL_JOB_RVA, SKEL_JOB_PROLOGUE, skel_job_hook, TRAMP_SKEL_JOB, "skel_job");
+        hook_one!(15, SKEL_VEH_RVA, SKEL_VEH_PROLOGUE, skel_veh_hook, TRAMP_SKEL_VEH, "skel_veh");
         hook_one!(16, SKEL_SYNC_RVA, SKEL_SYNC_PROLOGUE, skel_sync_hook, TRAMP_SKEL_SYNC, "skel_sync");
 
         OURS.store(mask, Release);
@@ -3811,7 +3930,7 @@ mod imp {
             (12, VTOL_SOLVER_RVA, &VTOL_SOLVER_PROLOGUE[..14]),
             (13, SURF_DEFLECT_RVA, &SURF_DEFLECT_PROLOGUE[..14]),
             (14, PROP_SPIN_RVA, &PROP_SPIN_PROLOGUE[..14]),
-            (15, SKEL_JOB_RVA, &SKEL_JOB_PROLOGUE[..14]),
+            (15, SKEL_VEH_RVA, &SKEL_VEH_PROLOGUE[..14]),
             (16, SKEL_SYNC_RVA, &SKEL_SYNC_PROLOGUE[..14]),
         ];
         for (bit, rva, prologue14) in entries {
@@ -3961,16 +4080,26 @@ mod tests {
 
     #[test]
     fn wet_ab_accel_pushes_past_mach_1_5_and_caps_smoothly() {
-        // At 80 m/s with default 145% boost, Wet AB delivers strong drag-overcoming acceleration.
-        let a80 = wet_ab_accel(80.0, 145, 0.016);
-        assert!(a80 > 0.20, "expected strong supersonic surge at 80 m/s, got {a80}");
-        // Still accelerating smoothly at Mach 1.5 (120 m/s).
-        let a120 = wet_ab_accel(120.0, 145, 0.016);
-        assert!(a120 > 0.10, "expected climb past Mach 1.5, got {a120}");
+        // At 80 m/s with default 145% boost, Wet AB delivers strong drag-overcoming acceleration (m/s^2).
+        let a80 = wet_ab_accel_mps2(80.0, 145);
+        assert!(a80 > 45.0, "expected strong supersonic surge at 80 m/s, got {a80}");
+        // Still accelerating cleanly at Mach 1.5 (120 m/s) against quadratic drag.
+        let a120 = wet_ab_accel_mps2(120.0, 145);
+        assert!(a120 > 50.0, "expected climb past Mach 1.5, got {a120}");
         // Caps cleanly at target top speed (~148 m/s at 145%).
-        assert_eq!(wet_ab_accel(150.0, 145, 0.016), 0.0);
+        assert_eq!(wet_ab_accel_mps2(150.0, 145), 0.0);
         // Higher boost setting (165%) unlocks higher top speed (~170 m/s).
-        assert!(wet_ab_accel(150.0, 165, 0.016) > 0.0);
+        assert!(wet_ab_accel_mps2(150.0, 165) > 0.0);
+    }
+
+    #[test]
+    fn high_alt_force_restores_lift_before_1900m_and_releases_on_dive() {
+        assert_eq!(high_alt_force_accel(800.0, 90.0, 1.0, 0.2, 0.9, 1.0), (0.0, 0.0));
+        let (fa, ua) = high_alt_force_accel(1900.0, 90.0, 1.0, 0.25, 0.95, 1.0);
+        assert!(fa > 10.0 && ua > 8.0, "expected strong 1900m climb restoration, got ({fa}, {ua})");
+        // Diving nose-down or cutting throttle immediately releases assistance.
+        assert_eq!(high_alt_force_accel(1900.0, 90.0, 1.0, -0.35, 0.9, 1.0), (0.0, 0.0));
+        assert_eq!(high_alt_force_accel(1900.0, 90.0, 0.05, 0.25, 0.9, 1.0), (0.0, 0.0));
     }
 
     #[test]
@@ -4023,10 +4152,10 @@ mod tests {
     #[test]
     fn dry_mil_drag_caps_subsonic_below_mach_1() {
         // Below 0.90 * 80 = 72 m/s -> zero Dry MIL drag.
-        assert_eq!(dry_mil_drag(70.0, 80.0, 0.016), 0.0);
-        // Above 72 m/s (e.g. 78 m/s) -> positive drag prevents crossing Mach 1 without Wet AB.
-        let d78 = dry_mil_drag(78.0, 80.0, 0.016);
-        assert!(d78 > 0.15, "expected Dry MIL governor drag at 78 m/s, got {d78}");
+        assert_eq!(dry_mil_decel_mps2(70.0, 80.0), 0.0);
+        // Above 72 m/s (e.g. 78 m/s) -> strong 60Hz deceleration prevents crossing Mach 1 without Wet AB.
+        let d78 = dry_mil_decel_mps2(78.0, 80.0);
+        assert!(d78 > 20.0, "expected Dry MIL governor decel at 78 m/s, got {d78}");
     }
 
     #[test]

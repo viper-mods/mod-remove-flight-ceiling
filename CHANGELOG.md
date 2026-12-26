@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.6.4-beta.5
+
+- **Fixed: High-altitude climb past `1,900 m` -> `10,000 m+` & Supersonic Wet Afterburner (`Mach 1.5–1.85+`) moved into GTA VI's native 60/120 Hz physics solver.**
+  - Previously, `wet_ab_accel` and high-altitude thin-air lift compensation ran inside the mod's `g.every(16)` script timer (which only runs at ~5–15 Hz on busy PCs), causing GTA VI's 60 Hz aerodynamic solver to overwhelm both and cap Lazer at `~1,900 m` altitude and `Mach 1.10`.
+  - Both now apply continuous forces in Newtons directly inside `Plane_AeroPhysicsSolver` (`solver_hook`) via GTA VI's native `Plane_ApplyLinearForce` (`0x002C_9260`) at full native physics rate:
+    - Above `1,000 m`, smoothly restores sea-level forward thrust (`24 m/s²`) and upright wing lift (`~0.96g`) by `1,700 m` (well before the `1,900 m` stall wall) while preserving instant nose-down dive control.
+    - In Wet Afterburner, applies quadratic-drag-overcoming forward thrust (`wet_ab_accel_mps2`) smoothly up to **Mach 1.85 (`148 m/s` at default `145%`, up to `170 m/s` at `165%`)**.
+    - In Dry MIL (when 2-stage AB switch is active), applies smooth subsonic drag (`dry_mil_decel_mps2`) to hold below Mach 1 (`~Mach 0.90–0.94`).
+- **Fixed: DualSense / gamepad pilots can now engage Wet Afterburner cleanly.**
+  - Binding a HOTAS `Afterburner` button no longer locks DualSense into Dry MIL when `Fly with HOTAS` is OFF; when flying on DualSense with 2-Stage Switch OFF, full throttle (`> 85%`) automatically engages supersonic Wet Afterburner.
+- **Fixed: 3D visual Airbrakes & Flaps hook switched off conflicted `skel_job` onto uncontested `skel_veh` (`0x0032_9710`) + `skel_sync` (`0x04DA_5670`).**
+  - Eliminates `skel_job:busy` conflict with ped/body mods so 3D flap/flaperon and airbrake bone deflections install cleanly and log confirmation on first frame.
+- **Fixed: Mach 1 shock vapor cone centered directly on the mid-fuselage.**
+  - Replaced oversized `scale 7.5` rotated emitters (which multiplied GTA VI's wing-emitter `+X` offset and threw the vapor cloud off to the right) with 4 inward-mirrored, identity-oriented emitters (`reg_slot 0xB7..0xBA`, `x = ±0.35`, `scale 1.7–1.9`) so the left/right condensation clouds overlap dead-center around the fuselage behind the cockpit.
+
 ## v0.6.4-beta.4
 
 - **Fixed: High-altitude climb past `1,900 m` (all the way to `10,000 m+`) on both HOTAS and DualSense.**

@@ -470,7 +470,10 @@ impl Config {
     /// Converts the Flight Systems portion into [`crate::systems::SysConfig`].
     pub fn sys_config(&self) -> crate::systems::SysConfig {
         crate::systems::SysConfig {
-            afterburner_switch: self.sys_ab_switch || self.mod_buttons[ModAction::Afterburner as usize].is_some(),
+            // Only auto-enable 2-stage HOTAS afterburner gating when Fly with HOTAS is ON
+            // so DualSense / gamepad pilots are never locked out of Wet Afterburner!
+            afterburner_switch: self.sys_ab_switch
+                || (self.enabled && self.mod_buttons[ModAction::Afterburner as usize].is_some()),
             afterburner_hold: self.sys_ab_hold,
             afterburner_boost_pct: self.sys_ab_boost,
             mach_cone: self.sys_mach_cone,
