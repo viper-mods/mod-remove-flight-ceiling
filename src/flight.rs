@@ -192,18 +192,16 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
     }
 
     // When our root flight-ceiling detours (`ceil_dens` returning -1.0f + `ceil_z` returning
-    // 100,000m) are active, GTA VI's native aerodynamics fly cleanly at all altitudes without any
-    // ceiling stall or lift decay. At `ClimbBoost::Normal (1x)`, do NOT run the legacy v0.1.0
-    // `set_velocity` pusher — forcing artificial `vel.z > 0` every 16ms pins aircraft against
-    // high-altitude physics bounds and overrides nose-down pitch inputs!
+    // 100,000m) are active, GTA VI's native aerodynamics fly cleanly past 700m without ceiling
+    // lockouts. Above 1,200m, GTA VI's atmosphere still gradually thins lift/thrust (topping out
+    // a Lazer around ~1,900m). Apply smooth high-altitude thrust & wing-lift compensation strictly
+    // along the aircraft's nose (`fwd`) & lift (`up`) vectors ONLY when actively throttled and
+    // NOT pitching nose-down — never forcing artificial `vel.z > 0` against pilot pitch inputs!
     let root_bypass_active = systems::root_ceiling_active();
-    if root_bypass_active && boost == ClimbBoost::Normal {
+    if root_bypass_active && boost == ClimbBoost::Normal && pos.z < 1_200.0 {
         return Ok(Flow::Continue);
     }
 
-    // Legacy fallback (if root detours aren't installed) OR explicit Fast (2x) / Stratosphere (3x)
-    // climb boost: apply gentle thrust strictly along the aircraft's nose vector when climbing,
-    // never fighting pilot nose-down pitch inputs.
     let Ok(mut vel) = veh.velocity() else {
         return Ok(Flow::Continue);
     };
@@ -228,14 +226,19 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
 
     let mut adjusted = false;
     if root_bypass_active {
-        // Explicit Fast (2x) or Stratosphere (3x) boost: add clean forward thrust only when
-        // throttled and NOT pitching nose-down.
+        // High-altitude thin-air compensation (1,200m+) + optional Fast (2x) / Stratosphere (3x)
+        // boost: strictly along `fwd` + upright `up`, never fighting nose-down pitch or idle!
+        let alt_factor = ((pos.z - 1_200.0) / 800.0).clamp(0.0, 1.0);
         let extra = (mult - 1.0).max(0.0);
-        if extra > 0.0 && throttle > 0.15 && fwd.z > -0.05 && pitch_input <= 0.25 {
-            let fwd_boost = (0.45 * throttle * extra).min(2.2);
-            vel.x += fwd.x * fwd_boost;
-            vel.y += fwd.y * fwd_boost;
-            vel.z += fwd.z * fwd_boost;
+        let spd = vel.length();
+        let speed_headroom = (1.0 - (spd / 225.0).clamp(0.0, 1.0)).max(0.08);
+        let climbing_or_level = fwd.z > -0.05 && pitch_input <= 0.25;
+        if climbing_or_level && throttle > 0.20 && (alt_factor > 0.01 || extra > 0.0) {
+            let fwd_boost = ((0.55 * alt_factor + 0.45 * extra) * throttle * speed_headroom).min(2.4);
+            let lift_up = (0.24 * alt_factor * throttle * up.z.max(0.0)).min(0.45);
+            vel.x += fwd.x * fwd_boost + up.x * lift_up;
+            vel.y += fwd.y * fwd_boost + up.y * lift_up;
+            vel.z += fwd.z * fwd_boost + up.z * lift_up;
             adjusted = true;
         }
     } else if throttle > 0.05 || fwd.z > 0.05 || handbrake {

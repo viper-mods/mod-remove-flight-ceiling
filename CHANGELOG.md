@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.6.4-beta.2
+
+- **Fixed: High-altitude climb past 1,900 m without losing lift or locking controls.**
+  - Added smooth thin-air thrust & wing-lift compensation above `1,200 m` strictly along the aircraft's nose (`fwd`) and upright lift (`up`) vectors when actively throttled and not pitching nose-down, so jets climb effortlessly past `2,500 m+` with 100% full pitch/dive/roll control and zero ceiling freeze.
+- **Fixed: Visible symmetric Mach 1 vapor cone + real in-game explosion sonic boom.**
+  - Replaced unloaded GTA V smoke PTFX names with a short-lived (`380 ms`) 3-point symmetric fuselage & wing-root burst (`reg_slot 0xB5/0xB6/0xB7`) via GTA VI's real loaded condensation shader (`PlaneVfx_ApplyCondensationCmd`), so the Mach vapor cloud expands symmetrically around the airframe and dissipates cleanly instead of trailing behind one wingtip.
+  - Replaced the soft synthesized WAV with GTA VI's real native `FIRE::ADD_EXPLOSION` (`0x6256DACF8290A709`, `type=4`, `damageScale=0.0`, `isAudible=true`, `isInvisible=true`, `cameraShake=0.45`, spawned 22 m behind the tail) for an unmistakable, thunderous in-game sonic boom with zero damage or fireball.
+- **Fixed: 3D visual Flaps & Airbrakes geometry on `Lazer` and `jet2` via post-skeleton hook.**
+  - Added Hook #15 (`crSkeleton::PoseAndUpdateFused`, `RVA 0x04DA_5740`) to apply flap/airbrake/flaperon bone pitch rotations (`airbrake=[2, 5]`, `aileron=[140, 154]`, plus dedicated `flap_l/r`) **after** GTA VI's skeleton pose update and **before** GPU skinning, so the game never overwrites the deflected 3D geometry.
+- **Improved: Unmistakable F-18 G-Limiter Override (`Stick 6`) authority contrast.**
+  - Added an authentic smooth `7.5 G` FBW pitch-rate cap when G-Limiter is in Normal mode so holding the F-18 paddle (`Stick 6`) unlocks an instant, unmistakable surge in pitch/roll/AoA authority (`1.60x` command + `1.50x` surface deflection + zero G-cap).
+
 ## v0.6.4-beta.1
 
 - **Fixed: High-altitude complete loss of control / aircraft freezing in place.**

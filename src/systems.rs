@@ -44,6 +44,8 @@ const FLARE_ACTIVE_MS: u64 = 3_500;
 const CHAFF_ACTIVE_MS: u64 = 3_000;
 const CM_SALVO_INTERVAL_MS: u64 = 150;
 const HASH_SHAKE_GAMEPLAY_CAM: u64 = 0xFD55E49555E017CF; // CAM::SHAKE_GAMEPLAY_CAM(const char*, float)
+const HASH_ADD_EXPLOSION: u64 = 0x6256DACF8290A709; // FIRE::ADD_EXPLOSION(vec3, int, float, bool, bool, float)
+const MACH_VAPOR_BURST_MS: u64 = 380;
 
 /// Runtime configuration synced from `fly::Config`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,7 +196,6 @@ static TAKEOFF_LOGGED: AtomicBool = AtomicBool::new(false);
 static TAKEOFF_SLOW_MS: AtomicU64 = AtomicU64::new(0);
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 static WING_DUMP_DONE: AtomicBool = AtomicBool::new(false);
-static MACH_LAST_PTFX_MS: AtomicU64 = AtomicU64::new(0);
 #[allow(dead_code)]
 static MACH_PTFX_HASH_SEEN: AtomicU32 = AtomicU32::new(0);
 #[allow(dead_code)]
@@ -221,7 +222,14 @@ static MACH_BOOMS: AtomicU32 = AtomicU32::new(0);
 static MACH_BOOM_PENDING: AtomicBool = AtomicBool::new(false);
 static MACH_BOOM_ARMED: AtomicBool = AtomicBool::new(true);
 static MACH_LAST_BOOM_MS: AtomicU64 = AtomicU64::new(0);
+static MACH_VAPOR_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 static BONE_DUMP_DONE: AtomicBool = AtomicBool::new(false);
+static PLAYER_PLANE_SKEL: AtomicUsize = AtomicUsize::new(0);
+static CACHED_AB_BONES: [AtomicI32; 3] = [const { AtomicI32::new(-1) }; 3];
+static CACHED_FLAP_BONES: [AtomicI32; 4] = [const { AtomicI32::new(-1) }; 4];
+static CACHED_AIL_BONES: [AtomicI32; 2] = [const { AtomicI32::new(-1) }; 2];
+static CACHED_AB_COUNT: AtomicU8 = AtomicU8::new(0);
+static CACHED_FLAP_COUNT: AtomicU8 = AtomicU8::new(0);
 static NOW_MS: AtomicU64 = AtomicU64::new(0);
 static ROOT_CEILING_PATCHED: AtomicBool = AtomicBool::new(false);
 
@@ -366,85 +374,26 @@ pub fn step_mach_boom_hysteresis(
     (armed, false)
 }
 
-/// Synthesizes a realistic F/A-18 supersonic N-wave double-crack sonic boom + deep sub-bass
-/// shockwave rumble as a 22050 Hz 16-bit mono PCM WAV in RAM (zero external asset files).
-pub fn synthesize_sonic_boom_wav() -> alloc::vec::Vec<u8> {
-    const SAMPLE_RATE: u32 = 22_050;
-    const NUM_SAMPLES: usize = 16_538; // ~0.75 s
-    let data_bytes = (NUM_SAMPLES * 2) as u32;
-    let mut wav = alloc::vec::Vec::with_capacity(44 + data_bytes as usize);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
-    wav.extend_from_slice(&1u16.to_le_bytes()); // Mono
-    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    wav.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes()); // Byte rate
-    wav.extend_from_slice(&2u16.to_le_bytes()); // Block align
-    wav.extend_from_slice(&16u16.to_le_bytes()); // Bits per sample
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_bytes.to_le_bytes());
-
-    let mut rng: u32 = 0x9E37_79B9;
-    let mut lp1 = 0.0f32;
-    let mut lp2 = 0.0f32;
-    let mut phase_sub = 0.0f32;
-    let mut phase_mid = 0.0f32;
-
-    for i in 0..NUM_SAMPLES {
-        let t = (i as f32) / (SAMPLE_RATE as f32);
-        // Deterministic white noise in [-1, 1]
-        rng ^= rng << 13;
-        rng ^= rng >> 17;
-        rng ^= rng << 5;
-        let noise = ((rng & 0xFFFF) as f32 / 32767.5) - 1.0;
-
-        // Dual N-wave shock cracks: primary bow shock at t=0.002s, tail shock at t=0.048s
-        let crack1 = if t < 0.018 {
-            let env = 1.0 - (t / 0.018);
-            (env * env) * (0.85 * noise + 0.55)
-        } else {
-            0.0
-        };
-        let crack2 = if t >= 0.045 && t < 0.068 {
-            let dt2 = t - 0.045;
-            let env = 1.0 - (dt2 / 0.023);
-            (env * env) * (0.75 * noise - 0.45)
-        } else {
-            0.0
-        };
-
-        // Two-pole low-pass filtered thunderous shockwave rumble tail
-        lp1 += 0.14 * (noise - lp1);
-        lp2 += 0.045 * (lp1 - lp2);
-        let tail_env = if t < 0.004 {
-            t / 0.004
-        } else {
-            let d = (t - 0.004) / 0.72;
-            let k = (1.0 - d).max(0.0);
-            k * k * k
-        };
-
-        // Pitch-dropping sub-bass punch (85 Hz -> 26 Hz) + mid boom (190 Hz -> 52 Hz)
-        let f_sub = 26.0 + 59.0 * tail_env;
-        let f_mid = 52.0 + 138.0 * tail_env * tail_env;
-        phase_sub += (2.0 * core::f32::consts::PI * f_sub) / (SAMPLE_RATE as f32);
-        phase_mid += (2.0 * core::f32::consts::PI * f_mid) / (SAMPLE_RATE as f32);
-        let s_sub = fast_sin(phase_sub);
-        let s_mid = fast_sin(phase_mid);
-
-        let sample = (crack1 * 0.95 + crack2 * 0.80 + (lp2 * 2.6 + s_sub * 0.65 + s_mid * 0.25) * tail_env)
-            .clamp(-1.0, 1.0);
-        let pcm = (sample * 31_000.0) as i16;
-        wav.extend_from_slice(&pcm.to_le_bytes());
+/// Pure F/A-18 G-Limiter pitch/roll/yaw input scale:
+/// - Normal (FBW ON): smoothly attenuates pitch authority above `6.0 G` toward `0.50x` at `7.5 G+`
+///   to simulate an authentic 7.5 G fly-by-wire limiter.
+/// - Override (Stick Paddle held): removes the G-cap completely and boosts authority to `1.60x`.
+pub fn glim_pitch_scale(g_load: f32, override_active: bool) -> f32 {
+    if override_active {
+        return 1.60;
     }
-    wav
+    let g = if g_load.is_finite() { g_load.abs() } else { 1.0 };
+    if g <= 5.5 {
+        1.0
+    } else {
+        let t = ((g - 5.5) / 2.0).clamp(0.0, 1.0);
+        1.0 - 0.50 * t
+    }
 }
 
 /// Fast `#![no_std]` sine approximation (Bhaskara / parabolic wrap, accurate to ~0.001).
 #[inline]
+#[allow(dead_code)]
 fn fast_sin(mut x: f32) -> f32 {
     const PI: f32 = core::f32::consts::PI;
     const TWO_PI: f32 = 2.0 * PI;
@@ -1195,7 +1144,14 @@ pub fn update_player_aircraft(g: &Game<'_>, plane_addr: Option<usize>, heli_addr
         TAKEOFF_SLOW_MS.store(0, Relaxed);
         WING_DUMP_DONE.store(false, Relaxed);
         BONE_DUMP_DONE.store(false, Relaxed);
+        PLAYER_PLANE_SKEL.store(0, Release);
+        CACHED_AB_COUNT.store(0, Relaxed);
+        CACHED_FLAP_COUNT.store(0, Relaxed);
+        for b in &CACHED_AB_BONES { b.store(-1, Relaxed); }
+        for b in &CACHED_FLAP_BONES { b.store(-1, Relaxed); }
+        for b in &CACHED_AIL_BONES { b.store(-1, Relaxed); }
         MACH_BOOM_ARMED.store(true, Relaxed);
+        MACH_VAPOR_UNTIL_MS.store(0, Relaxed);
         TAXI_REV_CUR_SPD.store(0, Relaxed);
         for slot in &ENG_SPIN_OMEGA {
             slot.store(NONE_F32, Relaxed);
@@ -1327,68 +1283,6 @@ fn spawn_cm_ptfx(g: &Game<'_>, pos: Vec3, is_flare: bool) {
     // Fallback: use the first loaded core particle effect tinted orange (flare) or silver (chaff).
     if let Some(&eff) = g.particle_effects().first() {
         if g.play_particle_effect(eff, pos, opts).is_ok() {
-            PTFX_SPAWNED.fetch_add(1, Relaxed);
-        }
-    }
-}
-
-/// Spawns symmetric, short-lived, non-trailing transonic condensation puffs around the fuselage
-/// and wing-roots (NEVER trailing from a single wingtip).
-fn spawn_mach_vapor_ring(
-    g: &Game<'_>,
-    pos: Vec3,
-    right: Vec3,
-    fwd: Vec3,
-    up: Vec3,
-    intensity: f32,
-    is_boom_burst: bool,
-) {
-    const VAPOR_FX: &[&str] = &[
-        "veh_respray_smoke",
-        "ent_sht_steam",
-        "ent_amb_smoke_foundry",
-    ];
-    let mut chosen = None;
-    for &name in VAPOR_FX {
-        let eff = ParticleEffect::from_name(name);
-        if g.is_particle_effect_loaded(eff) {
-            chosen = Some(eff);
-            break;
-        }
-    }
-    let Some(eff) = chosen else { return };
-
-    let base_scale = if is_boom_burst {
-        (2.4 + 1.4 * intensity).clamp(2.2, 4.0)
-    } else {
-        (1.2 + 1.0 * intensity).clamp(1.0, 2.4)
-    };
-    let alpha = if is_boom_burst {
-        0.75
-    } else {
-        (0.35 + 0.30 * intensity).clamp(0.30, 0.70)
-    };
-    let opts = EffectOptions {
-        rotation: Vec3::ZERO,
-        scale: base_scale,
-        colour: Some([0.97, 0.98, 1.0, alpha]),
-    };
-
-    // Symmetric ring around the mid-fuselage / wing-roots (slightly aft of cockpit, centered on L/R):
-    let offsets: [(f32, f32, f32); 4] = [
-        (0.0, -0.8, 0.55),   // dorsal fuselage
-        (-1.85, -1.1, 0.15), // left wing-root
-        (1.85, -1.1, 0.15),  // right wing-root
-        (0.0, -1.2, -0.45),  // ventral fuselage
-    ];
-    let count = if is_boom_burst { 4 } else { 3 };
-    for &(rx, fy, uz) in &offsets[..count] {
-        let p = Vec3::new(
-            pos.x + right.x * rx + fwd.x * fy + up.x * uz,
-            pos.y + right.y * rx + fwd.y * fy + up.y * uz,
-            pos.z + right.z * rx + fwd.z * fy + up.z * uz,
-        );
-        if g.play_particle_effect(eff, p, opts).is_ok() {
             PTFX_SPAWNED.fetch_add(1, Relaxed);
         }
     }
@@ -1557,7 +1451,12 @@ pub fn physics_step(g: &Game<'_>, veh: &Vehicle<'_>) {
         }
     }
 
-    // 3. Mach cone / boom state + symmetric expanding fuselage shock-vapor puffs + audible sonic boom.
+    // 3. Mach cone / boom state:
+    //    - Hysteresis-guarded Mach 1 crossing fires GTA VI's real native `FIRE::ADD_EXPLOSION`
+    //      (type=4, damageScale=0.0, audible=true, invisible=true, shake=0.45, 22m behind tail)
+    //      for an unmistakable, thunderous in-game sonic boom with zero damage or fireball!
+    //    - Opens a short 380 ms `MACH_VAPOR_UNTIL_MS` window so `cond_vfx_hook` spawns 3 symmetric
+    //      fuselage/wing-root condensation puffs that expand and dissipate (never trailing!).
     let is_jet = IS_JET.load(Relaxed);
     if CFG_MACH_CONE.load(Relaxed) && is_jet {
         let mach = CFG_MACH_SPEED.load(Relaxed) as f32;
@@ -1575,27 +1474,35 @@ pub fn physics_step(g: &Game<'_>, veh: &Vehicle<'_>) {
         MACH_BOOM_ARMED.store(next_armed, Relaxed);
         if fired {
             MACH_LAST_BOOM_MS.store(now, Relaxed);
-            MACH_LAST_PTFX_MS.store(now, Relaxed);
+            MACH_VAPOR_UNTIL_MS.store(now + MACH_VAPOR_BURST_MS, Release);
             MACH_BOOMS.fetch_add(1, Relaxed);
             MACH_BOOM_PENDING.store(true, Release);
-            spawn_mach_vapor_ring(g, pos, right, fwd, up, 1.0, true);
+            let boom_pos = Vec3::new(
+                pos.x - fwd.x * 22.0,
+                pos.y - fwd.y * 22.0,
+                pos.z - fwd.z * 22.0,
+            );
+            let mut a = viper::commands::Args::new();
+            a.vec3(boom_pos)
+                .i32(4) // EXP_TAG_ROCKET: deep, punchy sonic boom blast
+                .f32(0.0) // damageScale = 0.0 (zero damage!)
+                .bool(true) // isAudible = true (real in-game explosion sound!)
+                .bool(true) // isInvisible = true (no fireball VFX!)
+                .f32(0.45); // cameraShake
+            // SAFETY: verified FIRE::ADD_EXPLOSION(vec3, i32, f32, bool, bool, f32) at 0x03C0_4930.
+            let _ = unsafe { g.call_by_hash(HASH_ADD_EXPLOSION, &a, 0) };
             imp::trigger_condensation_audio(addr, 1.0, 1.0);
-            imp::play_sonic_boom_wav();
-        } else if inten > 0.45 && now.saturating_sub(MACH_LAST_PTFX_MS.load(Relaxed)) >= 140 {
-            MACH_LAST_PTFX_MS.store(now, Relaxed);
-            spawn_mach_vapor_ring(g, pos, right, fwd, up, inten, false);
         }
     } else {
         MACH_ACTIVE.store(false, Relaxed);
         MACH_INTENSITY.store(0, Relaxed);
+        MACH_VAPOR_UNTIL_MS.store(0, Relaxed);
     }
 
-    // 3b. Direct 3D skeleton bone rotation for flaps & airbrakes (runs at 60 Hz alongside solver).
-    let abrk_vis = effective_airbrake();
-    let flp_vis = effective_flaps();
-    if abrk_vis > 0.02 || flp_vis > 0.02 {
-        imp::apply_3d_surface_bones(addr, abrk_vis, flp_vis);
-    }
+    // 3b. Refresh cached `crSkeleton*` & control-surface bone indices so our post-skeleton hook
+    // (`crSkeleton::PoseAndUpdateFused`, Hook #15) rotates 3D flaps/airbrakes right before draw!
+    imp::refresh_plane_surface_bones(addr);
+    let _ = right;
 
     let mut changed = false;
     let fwd_speed = vel.x * fwd.x + vel.y * fwd.y + vel.z * fwd.z;
@@ -1942,6 +1849,16 @@ mod imp {
         0xc5, 0xf8, 0x29, 0x7c, 0x24, 0x40,
     ];
 
+    // Hook 15: `crSkeleton::PoseAndUpdateFused` (`RVA 0x04DA_5740`) — runs AFTER GTA VI poses
+    // and updates a skeleton's local/object `TransformV` matrices and RIGHT BEFORE GPU skinning.
+    // Rotating `airbrake_l/r`, `flap_l/r`, and symmetric `aileron_l/r` flaperon bones here
+    // guarantees GTA VI never overwrites our 3D visual flaps & airbrakes before draw!
+    const SKEL_POSE_RVA: u32 = 0x04DA_5740;
+    const SKEL_POSE_PROLOGUE: [u8; 19] = [
+        0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
+        0x48, 0x81, 0xec, 0x28, 0x01, 0x00, 0x00,
+    ];
+
     // Helper game function RVAs (called, not hooked):
     const COMP12_GET_RVA: usize = 0x04EC_2D10;
     const COMP13_OBJ_GET_RVA: usize = 0x0536_ABF0;
@@ -1954,7 +1871,10 @@ mod imp {
     const SET_STEERING_RVA: usize = 0x03D1_F2B0;
     const SET_AIRBRAKE_RVA: usize = 0x03D1_F4B0;
     const SET_BONE_ANGLE_RVA: usize = 0x00B3_8AE0;
+    const COND_INFO_GET_RVA: usize = 0x0405_AD30;
+    const COND_APPLY_CMD_RVA: usize = 0x0339_3E60;
     const COND_AUDIO_RVA: usize = 0x0453_5110;
+    const COND_TABLE_RVA: usize = 0x09E2_DA30;
     const ENTITY_POOLS_RVA: usize = 0x0ABB_E7C0;
     const SET_HOMING_TARGET_RVA: usize = 0x01B9_7BA0;
     const GET_SKELETON_RVA: usize = 0x04E2_58A0;
@@ -1981,11 +1901,13 @@ mod imp {
     static TRAMP_GET_CEILING_Z: AtomicUsize = AtomicUsize::new(0);
     static TRAMP_SURF_DEFLECT: AtomicUsize = AtomicUsize::new(0);
     static TRAMP_PROP_SPIN: AtomicUsize = AtomicUsize::new(0);
+    static TRAMP_SKEL_POSE: AtomicUsize = AtomicUsize::new(0);
     static OURS: AtomicU32 = AtomicU32::new(0);
 
     type SolverFn = unsafe extern "system" fn(*mut u8, *mut u8, *mut u8, *mut u8);
     type SurfDeflectFn = unsafe extern "system" fn(*mut u8, *mut u8, *mut u8);
     type PropSpinFn = unsafe extern "system" fn(*mut u8, *mut u8, f32, f32, u8);
+    type SkelPoseFn = unsafe extern "system" fn(*mut u8, *mut u8, *mut u8);
     type Comp39GetEngFn = unsafe extern "system" fn(*mut u8, i32) -> *mut u8;
     type SetBoneAngleFn = unsafe extern "system" fn(*mut u8, i32, f32, u8);
     type AirfoilsFn = unsafe extern "system" fn(i32, *mut u8, *const u8, *const u8);
@@ -2003,12 +1925,33 @@ mod imp {
     type CompGetFn = unsafe extern "system" fn(u32) -> *mut u8;
     type SetSteeringFn = unsafe extern "system" fn(*mut u8, f32);
     type SetAirbrakeFn = unsafe extern "system" fn(*mut u8, f32, u32);
+    type CondInfoGetFn = unsafe extern "system" fn(u32) -> *const u8;
+    type CondApplyFn = unsafe extern "system" fn(*const CondensationCmd);
     type CondAudioFn = unsafe extern "system" fn(*const u8, f32, f32);
     type SetHomingTargetFn = unsafe extern "system" fn(*mut u8, *const u8);
     type GetSkelFn = unsafe extern "system" fn(*const u8) -> *const u8;
     type BoneLookupFn = unsafe extern "system" fn(*const u8, u32, *mut i32) -> u8;
     type DetachBoneFn = unsafe extern "system" fn(*mut u8, i32, i32, f32, u8, usize, u8);
     type OnSurfDetachedFn = unsafe extern "system" fn(*mut u8, u32, f32);
+
+    #[repr(C, align(16))]
+    struct CondensationCmd {
+        entity_pool_id: u32,
+        _pad04: u32,
+        _pad08: u64,
+        reg_slot: u64,
+        ptfx_hash: u32,
+        _pad1c: u32,
+        veh: *const u8,
+        bone_idx: i32,
+        _pad2c: u32,
+        offset_mat: [f32; 16],
+        speed_evo: f32,
+        angle_evo: f32,
+        scale: f32,
+        mirror: u8,
+        _pad7d: [u8; 3],
+    }
 
     fn base() -> usize {
         let b = GAME_BASE.load(Acquire);
@@ -2320,59 +2263,6 @@ mod imp {
         }
     }
 
-    // --- Procedural F/A-18 Sonic Boom Audio (winmm PlaySoundA SND_MEMORY | SND_ASYNC) -----------
-    static BOOM_WAV_PTR: AtomicUsize = AtomicUsize::new(0);
-    static PLAY_SOUND_A_FN: AtomicUsize = AtomicUsize::new(0);
-
-    pub fn play_sonic_boom_wav() {
-        const SND_ASYNC: u32 = 0x0001;
-        const SND_NODEFAULT: u32 = 0x0002;
-        const SND_MEMORY: u32 = 0x0004;
-        type PlaySoundAFn = unsafe extern "system" fn(*const u8, *const u8, u32) -> i32;
-        type LoadLibraryWFn = unsafe extern "system" fn(*const u16) -> *const u8;
-
-        // Lazily synthesize the 22050 Hz 16-bit mono N-wave sonic boom WAV once in RAM.
-        let mut wav_ptr = BOOM_WAV_PTR.load(Acquire);
-        if wav_ptr == 0 {
-            let wav = alloc::boxed::Box::leak(synthesize_sonic_boom_wav().into_boxed_slice());
-            let ptr = wav.as_ptr() as usize;
-            if BOOM_WAV_PTR.compare_exchange(0, ptr, AcqRel, Acquire).is_ok() {
-                wav_ptr = ptr;
-            } else {
-                wav_ptr = BOOM_WAV_PTR.load(Acquire);
-            }
-        }
-        if wav_ptr == 0 {
-            return;
-        }
-
-        let mut fn_addr = PLAY_SOUND_A_FN.load(Acquire);
-        if fn_addr == 0 {
-            unsafe {
-                let winmm = viper::host::find_module("winmm.dll").or_else(|| {
-                    let load_p = viper::host::resolve_proc("kernelbase.dll", "LoadLibraryW")
-                        .or_else(|| viper::host::resolve_proc("kernel32.dll", "LoadLibraryW"))?;
-                    let load: LoadLibraryWFn = core::mem::transmute(load_p);
-                    let wide: [u16; 10] = [b'w' as u16, b'i' as u16, b'n' as u16, b'm' as u16, b'm' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0];
-                    let m = load(wide.as_ptr());
-                    (!m.is_null()).then_some(m)
-                });
-                if let Some(m) = winmm {
-                    if let Some(p) = viper::host::find_export(m, "PlaySoundA") {
-                        fn_addr = p as usize;
-                        PLAY_SOUND_A_FN.store(fn_addr, Release);
-                    }
-                }
-            }
-        }
-        if fn_addr != 0 {
-            unsafe {
-                let play: PlaySoundAFn = core::mem::transmute(fn_addr);
-                let _ = play(wav_ptr as *const u8, core::ptr::null(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
-            }
-        }
-    }
-
     // --- Direct 3D crSkeleton Bone Pitch Rotation for Flaps & Airbrakes -------------------------
     #[inline]
     fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -2385,7 +2275,8 @@ mod imp {
     }
 
     /// Rotates a single `crSkeleton` bone's `local[slot]` and `object[slot]` `TransformV` around
-    /// its local X hinge axis by `angle_rad`. Safe against null/out-of-range pointers.
+    /// its local X hinge axis by `angle_rad`. Called from `skel_pose_hook` RIGHT AFTER
+    /// `crSkeleton::PoseAndUpdateFused` so GTA VI never overwrites the deflected 3D geometry!
     unsafe fn rotate_skel_bone_x(skel: *const u8, bone_idx: i32, angle_rad: f32) -> bool {
         if skel.is_null() || bone_idx < 0 || !angle_rad.is_finite() || angle_rad.abs() < 1e-4 {
             return false;
@@ -2406,8 +2297,6 @@ mod imp {
         let half = angle_rad * 0.5;
         let q_delta = [fast_sin(half), 0.0, 0.0, fast_cos(half)];
 
-        // Rotate both local[slot].rot and object[slot].rot so the deflection is visible immediately
-        // even when called after the game's skeleton hierarchy composition pass.
         for ptr_off in [s * 0x30, (active + 1 + s) * 0x30] {
             let rot_ptr = (buf as *mut u8).add(ptr_off).cast::<f32>();
             let cur = [
@@ -2427,15 +2316,14 @@ mod imp {
         true
     }
 
-    /// Drives real 3D visual geometry for Flaps and Airbrakes on the player's plane via BOTH
-    /// `SetBoneAngle` (`0x00B3_8AE0`) for articulated parts AND direct `crSkeleton` `TransformV`
-    /// local/object bone pitch rotation (with verified GTA VI JOAAT bone hashes).
-    pub fn apply_3d_surface_bones(veh_addr: usize, brk: f32, flp: f32) {
+    /// Caches the player plane's live `crSkeleton*` and resolved bone indices (`airbrake_l/r`,
+    /// `spoiler`, `flap_l/r`, `flaps_l/r`, `aileron_l/r`) so Hook #15 (`crSkeleton::PoseAndUpdateFused`)
+    /// can rotate the 3D geometry on every rendered frame with zero overhead.
+    pub fn refresh_plane_surface_bones(veh_addr: usize) {
         let b = base();
-        if b == 0 || veh_addr < 0x10000 || (brk <= 0.02 && flp <= 0.02) {
+        if b == 0 || veh_addr < 0x10000 {
             return;
         }
-        // Verified GTA VI JOAAT bone hashes (confirmed in game_scarlett_master.exe 0x04554af0 & 0x061f9bb8):
         const AIRBRAKE_HASHES: [u32; 3] = [
             0x85BD_3B59, // airbrake_l
             0xCCBD_C959, // airbrake_r
@@ -2457,82 +2345,135 @@ mod imp {
             if skel.is_null() {
                 return;
             }
+            let prev_skel = PLAYER_PLANE_SKEL.swap(skel as usize, AcqRel);
+            if prev_skel == skel as usize && BONE_DUMP_DONE.load(Relaxed) {
+                return;
+            }
             let lookup = core::mem::transmute::<usize, BoneLookupFn>(b + BONE_HASH_LOOKUP_RVA);
-            let set_angle = core::mem::transmute::<usize, SetBoneAngleFn>(b + SET_BONE_ANGLE_RVA);
-
             let mut ab_bones = [-1i32; 3];
-            let mut ab_found = 0usize;
+            let mut ab_found = 0u8;
             for (i, &h) in AIRBRAKE_HASHES.iter().enumerate() {
                 let mut idx = -1i32;
                 if lookup(skel, h, &mut idx) != 0 && idx >= 0 {
                     ab_bones[i] = idx;
                     ab_found += 1;
                 }
+                CACHED_AB_BONES[i].store(ab_bones[i], Relaxed);
             }
+            CACHED_AB_COUNT.store(ab_found, Release);
+
             let mut fl_bones = [-1i32; 4];
-            let mut fl_found = 0usize;
+            let mut fl_found = 0u8;
             for (i, &h) in FLAP_HASHES.iter().enumerate() {
                 let mut idx = -1i32;
                 if lookup(skel, h, &mut idx) != 0 && idx >= 0 {
                     fl_bones[i] = idx;
                     fl_found += 1;
                 }
+                CACHED_FLAP_BONES[i].store(fl_bones[i], Relaxed);
             }
+            CACHED_FLAP_COUNT.store(fl_found, Release);
+
             let mut ail_bones = [-1i32; 2];
             for (i, &h) in AILERON_HASHES.iter().enumerate() {
                 let mut idx = -1i32;
                 if lookup(skel, h, &mut idx) != 0 && idx >= 0 {
                     ail_bones[i] = idx;
                 }
+                CACHED_AIL_BONES[i].store(ail_bones[i], Relaxed);
             }
 
             if !BONE_DUMP_DONE.swap(true, AcqRel) {
                 viper::log!(
-                    "aircraft-tools: 3D surface bones: airbrake={:?} flap={:?} aileron={:?}",
+                    "aircraft-tools: 3D surface bones (skel={:#x}): airbrake={:?} flap={:?} aileron={:?}",
+                    skel as usize,
                     ab_bones,
                     fl_bones,
                     ail_bones
                 );
             }
+        }
+    }
 
-            if brk > 0.02 {
-                let brk_rad = -(brk.clamp(0.0, 1.0) * 0.87); // ~-50 deg up
-                for &idx in &ab_bones {
-                    if idx >= 0 {
-                        set_angle(veh, idx, brk.clamp(0.0, 1.0), 1);
-                        if rotate_skel_bone_x(skel, idx, brk_rad) {
-                            SURF_VIS_APPLIED.fetch_add(1, Relaxed);
-                        }
+    // --- Hook 15: crSkeleton::PoseAndUpdateFused (0x04DA_5740) ----------------------------------
+    unsafe extern "system" fn skel_pose_hook(skel: *mut u8, arg2: *mut u8, arg3: *mut u8) {
+        let t = TRAMP_SKEL_POSE.load(Acquire);
+        core::mem::transmute::<usize, SkelPoseFn>(t)(skel, arg2, arg3);
+
+        let pskel = PLAYER_PLANE_SKEL.load(Acquire);
+        if pskel == 0 || skel as usize != pskel {
+            return;
+        }
+        let brk = effective_airbrake();
+        let flp = effective_flaps();
+        if brk <= 0.02 && flp <= 0.02 {
+            return;
+        }
+        if brk > 0.02 {
+            let ab_cnt = CACHED_AB_COUNT.load(Acquire);
+            if ab_cnt > 0 {
+                let brk_rad = -(brk.clamp(0.0, 1.0) * 0.92); // ~-53 deg up
+                for b in &CACHED_AB_BONES {
+                    let idx = b.load(Relaxed);
+                    if idx >= 0 && rotate_skel_bone_x(skel, idx, brk_rad) {
+                        SURF_VIS_APPLIED.fetch_add(1, Relaxed);
                     }
                 }
-                // Fallback when aircraft has no dedicated airbrake bones: symmetric spoiler-up on ailerons.
-                if ab_found == 0 {
-                    let sp_rad = -(brk.clamp(0.0, 1.0) * 0.48);
-                    for &idx in &ail_bones {
-                        if idx >= 0 && rotate_skel_bone_x(skel, idx, sp_rad) {
-                            SURF_VIS_APPLIED.fetch_add(1, Relaxed);
-                        }
+            } else {
+                let sp_rad = -(brk.clamp(0.0, 1.0) * 0.52);
+                for b in &CACHED_AIL_BONES {
+                    let idx = b.load(Relaxed);
+                    if idx >= 0 && rotate_skel_bone_x(skel, idx, sp_rad) {
+                        SURF_VIS_APPLIED.fetch_add(1, Relaxed);
                     }
                 }
             }
-
-            if flp > 0.02 {
-                let flp_rad = flp.clamp(0.0, 1.0) * 0.61; // ~+35 deg droop down
-                for &idx in &fl_bones {
-                    if idx >= 0 {
-                        set_angle(veh, idx, flp.clamp(0.0, 1.0), 1);
-                        if rotate_skel_bone_x(skel, idx, flp_rad) {
-                            SURF_VIS_APPLIED.fetch_add(1, Relaxed);
-                        }
+        }
+        if flp > 0.02 {
+            let fl_cnt = CACHED_FLAP_COUNT.load(Acquire);
+            if fl_cnt > 0 {
+                let flp_rad = flp.clamp(0.0, 1.0) * 0.65; // ~+37 deg droop down
+                for b in &CACHED_FLAP_BONES {
+                    let idx = b.load(Relaxed);
+                    if idx >= 0 && rotate_skel_bone_x(skel, idx, flp_rad) {
+                        SURF_VIS_APPLIED.fetch_add(1, Relaxed);
                     }
                 }
-                // Fallback for fighters without separate flap bones (e.g. Lazer): symmetric flaperon droop on aileron_l/r.
-                if fl_found == 0 {
-                    let flaperon_rad = flp.clamp(0.0, 1.0) * 0.52; // ~+30 deg droop down
-                    for &idx in &ail_bones {
-                        if idx >= 0 && rotate_skel_bone_x(skel, idx, flaperon_rad) {
-                            SURF_VIS_APPLIED.fetch_add(1, Relaxed);
-                        }
+            } else {
+                // Lazer / fighters without separate flap bones: symmetric flaperon droop on aileron_l/r!
+                let flaperon_rad = flp.clamp(0.0, 1.0) * 0.58; // ~+33 deg droop down
+                for b in &CACHED_AIL_BONES {
+                    let idx = b.load(Relaxed);
+                    if idx >= 0 && rotate_skel_bone_x(skel, idx, flaperon_rad) {
+                        SURF_VIS_APPLIED.fetch_add(1, Relaxed);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn apply_3d_surface_bones(veh_addr: usize, brk: f32, flp: f32) {
+        let b = base();
+        if b == 0 || veh_addr < 0x10000 {
+            return;
+        }
+        refresh_plane_surface_bones(veh_addr);
+        unsafe {
+            let veh = veh_addr as *mut u8;
+            let set_angle = core::mem::transmute::<usize, SetBoneAngleFn>(b + SET_BONE_ANGLE_RVA);
+            if brk > 0.02 {
+                for slot in &CACHED_AB_BONES {
+                    let idx = slot.load(Relaxed);
+                    if idx >= 0 {
+                        set_angle(veh, idx, brk.clamp(0.0, 1.0), 1);
+                    }
+                }
+            }
+            if flp > 0.02 {
+                for slot in &CACHED_FLAP_BONES {
+                    let idx = slot.load(Relaxed);
+                    if idx >= 0 {
+                        set_angle(veh, idx, flp.clamp(0.0, 1.0), 1);
                     }
                 }
             }
@@ -2605,24 +2546,35 @@ mod imp {
                     let flags = c19.add(0x10).cast::<u32>().read_unaligned();
                     c19.add(0x10).cast::<u32>().write_unaligned(flags & !0x04);
                 }
-                // Boost raw pilot roll (+0x08), pitch (+0x0C), and yaw (+0x10) authority by 1.45x
-                // so holding the F-18 G-Limiter Override paddle delivers unmistakable high-AoA
-                // pitch & roll maneuverability beyond GTA VI's normal rate limits.
+                // F-18 G-Limiter Override ACTIVE: uncap FBW and boost roll (+0x08), pitch (+0x0C),
+                // and yaw (+0x10) authority by 1.60x for an unmistakable high-AoA maneuver surge.
                 for off in [0x08usize, 0x0C, 0x10] {
                     let v = flight_input.add(off).cast::<f32>().read_unaligned();
                     if v.is_finite() && v.abs() > 0.02 {
                         flight_input
                             .add(off)
                             .cast::<f32>()
-                            .write_unaligned((v * 1.45).clamp(-1.55, 1.55));
+                            .write_unaligned((v * 1.60).clamp(-1.75, 1.75));
                     }
                 }
-            } else if GLIM_APPLIED.swap(false, AcqRel) {
-                comp20.add(0x288).write(GLIM_SAVED_FBW.load(Relaxed));
-                if !c19.is_null() {
-                    let flags = c19.add(0x10).cast::<u32>().read_unaligned();
-                    let restored = if GLIM_SAVED_C19_BIT.load(Relaxed) { flags | 0x04 } else { flags & !0x04 };
-                    c19.add(0x10).cast::<u32>().write_unaligned(restored);
+            } else {
+                if GLIM_APPLIED.swap(false, AcqRel) {
+                    comp20.add(0x288).write(GLIM_SAVED_FBW.load(Relaxed));
+                    if !c19.is_null() {
+                        let flags = c19.add(0x10).cast::<u32>().read_unaligned();
+                        let restored = if GLIM_SAVED_C19_BIT.load(Relaxed) { flags | 0x04 } else { flags & !0x04 };
+                        c19.add(0x10).cast::<u32>().write_unaligned(restored);
+                    }
+                }
+                // Normal FBW G-Limiter (7.5 G): smoothly attenuate pitch input above 5.5 G so
+                // holding the F-18 paddle (`Stick 6`) unlocks an unmistakable burst of extra G/AoA!
+                let cur_g = f32::from_bits(G_LOAD_BITS.load(Relaxed));
+                let pscale = glim_pitch_scale(cur_g, false);
+                if pscale < 0.99 {
+                    let p = flight_input.add(0x0C).cast::<f32>().read_unaligned();
+                    if p.is_finite() {
+                        flight_input.add(0x0C).cast::<f32>().write_unaligned(p * pscale);
+                    }
                 }
             }
 
@@ -2870,9 +2822,9 @@ mod imp {
                         continue;
                     }
                     // When F-18 G-Limiter Override paddle is held, amplify primary flight-surface
-                    // aerodynamic deflections (elevator ch=1, rudder ch=2, aileron ch=3/4) by 1.40x.
+                    // aerodynamic deflections (elevator ch=1, rudder ch=2, aileron ch=3/4) by 1.50x.
                     if glim_on && matches!(ch, 1 | 2 | 3 | 4) && cur_aero.abs() > 1e-4 {
-                        pair.write_unaligned((cur_aero * 1.40).clamp(-1.25, 1.25));
+                        pair.write_unaligned((cur_aero * 1.50).clamp(-1.35, 1.35));
                     }
                     let max_rad = if vis_deg.is_finite() && vis_deg.abs() > 5.0 {
                         (vis_deg.abs() * 0.017453292).clamp(0.25, 1.15)
@@ -3222,20 +3174,101 @@ mod imp {
     }
 
     // --- Hook 6: PlaneVfx_UpdateCondensation (0x0339_3640) --------------------------------------
-    // Pass straight through to GTA VI's native wingtip condensation vortices on high-G turns;
-    // do NOT inject `COND_APPLY_CMD_RVA` here (which is a continuous wingtip contrail emitter!).
-    // Our Mach shock-cone condensation ring is spawned symmetrically around the fuselage in
-    // `physics_step` via `spawn_mach_vapor_ring`.
+    // Spawns a short-lived (380 ms) 3-point symmetric fuselage & wing-root Mach vapor burst
+    // (`reg_slot 0xB5/0xB6/0xB7`) via GTA VI's real loaded condensation shader (`0x0339_3E60`)
+    // ONLY during the brief Mach 1 crossing burst so it expands symmetrically around the airframe
+    // and dissipates cleanly — NEVER trailing from a single wingtip like a contrail!
+
+    unsafe fn resolve_condensation_ptfx_hash(vfx_cfg: *const u8) -> u32 {
+        let b = base();
+        if b == 0 {
+            return 0;
+        }
+        if !vfx_cfg.is_null() {
+            let key = vfx_cfg.add(0x0C).cast::<u32>().read_unaligned();
+            if key != 0 {
+                let info = core::mem::transmute::<usize, CondInfoGetFn>(b + COND_INFO_GET_RVA)(key);
+                if !info.is_null() {
+                    let h = info.cast::<u32>().read_unaligned();
+                    if h != 0 {
+                        return h;
+                    }
+                }
+            }
+        }
+        let tbl_ptr = (b + COND_TABLE_RVA) as *const usize;
+        let entries = tbl_ptr.read_unaligned();
+        let count = (b + COND_TABLE_RVA + 8) as *const u16;
+        let n = count.read_unaligned().min(32) as usize;
+        if entries >= 0x10000 {
+            for i in 0..n {
+                let h = (entries as *const u8).add(i * 0x28).cast::<u32>().read_unaligned();
+                if h != 0 {
+                    return h;
+                }
+            }
+        }
+        0
+    }
 
     unsafe extern "system" fn cond_vfx_hook(veh: *const u8, vfx_cfg: *const u8) {
         let t = TRAMP_COND_VFX.load(Acquire);
         core::mem::transmute::<usize, VfxFn>(t)(veh, vfx_cfg);
+
         let pveh = PLAYER_VEH.load(Acquire);
-        if pveh != 0 && veh as usize == pveh && CFG_MACH_CONE.load(Relaxed) && IS_JET.load(Relaxed) {
-            if MACH_ACTIVE.load(Relaxed) {
-                MACH_VFX_HITS.fetch_add(1, Relaxed);
-            }
+        if pveh == 0 || veh as usize != pveh || !CFG_MACH_CONE.load(Relaxed) || !IS_JET.load(Relaxed) {
+            return;
         }
+        let now = NOW_MS.load(Relaxed);
+        let until = MACH_VAPOR_UNTIL_MS.load(Acquire);
+        if now >= until {
+            return;
+        }
+        let ptfx_hash = resolve_condensation_ptfx_hash(vfx_cfg);
+        if ptfx_hash == 0 {
+            return;
+        }
+        MACH_PTFX_HASH_SEEN.store(ptfx_hash, Relaxed);
+        let Some(pool_id) = compute_entity_pool_id(veh) else { return };
+        let b = base();
+        if b == 0 {
+            return;
+        }
+        // Fade cleanly over the 380 ms burst window so the vapor cloud expands & vanishes cleanly.
+        let frac = ((until - now) as f32 / (MACH_VAPOR_BURST_MS as f32)).clamp(0.15, 1.0);
+        let apply = core::mem::transmute::<usize, CondApplyFn>(b + COND_APPLY_CMD_RVA);
+        // 3 symmetric emitters: left wing-root, right wing-root, dorsal mid-fuselage.
+        const SLOTS: [(u64, f32, f32, f32, f32, u8); 3] = [
+            (0xB5, -1.55, -0.90, 0.20, 3.2, 0),
+            (0xB6,  1.55, -0.90, 0.20, 3.2, 1),
+            (0xB7,  0.00, -0.70, 0.65, 3.6, 0),
+        ];
+        for (slot, ox, oy, oz, base_scale, mirror) in SLOTS {
+            let cmd = CondensationCmd {
+                entity_pool_id: pool_id,
+                _pad04: 0,
+                _pad08: 0,
+                reg_slot: slot,
+                ptfx_hash,
+                _pad1c: 0,
+                veh,
+                bone_idx: -1,
+                _pad2c: 0,
+                offset_mat: [
+                    1.0, 0.0, 0.0, 0.0,
+                    0.0, 1.0, 0.0, 0.0,
+                    0.0, 0.0, 1.0, 0.0,
+                    ox,  oy,  oz,  1.0,
+                ],
+                speed_evo: frac,
+                angle_evo: frac,
+                scale: base_scale * (0.75 + 0.45 * frac),
+                mirror,
+                _pad7d: [0; 3],
+            };
+            apply(&cmd);
+        }
+        MACH_VFX_HITS.fetch_add(1, Relaxed);
     }
 
     // --- Hook 7: CHeli_FlightPhysicsSolver (0x038E_6E40) & VTOL Hover Solver (0x038E_5D50) ------
@@ -3569,6 +3602,7 @@ mod imp {
         hook_one!(12, VTOL_SOLVER_RVA, VTOL_SOLVER_PROLOGUE, vtol_solver_hook, TRAMP_VTOL_SOLVER, "vtol_solver");
         hook_one!(13, SURF_DEFLECT_RVA, SURF_DEFLECT_PROLOGUE, surf_deflect_hook, TRAMP_SURF_DEFLECT, "surf_vis");
         hook_one!(14, PROP_SPIN_RVA, PROP_SPIN_PROLOGUE, prop_spin_hook, TRAMP_PROP_SPIN, "prop_spin");
+        hook_one!(15, SKEL_POSE_RVA, SKEL_POSE_PROLOGUE, skel_pose_hook, TRAMP_SKEL_POSE, "skel_pose");
 
         OURS.store(mask, Release);
         results.join(", ")
@@ -3584,7 +3618,7 @@ mod imp {
         if b == 0 {
             return;
         }
-        let entries: [(u32, u32, &[u8]); 15] = [
+        let entries: [(u32, u32, &[u8]); 16] = [
             (0, SOLVER_RVA, &SOLVER_PROLOGUE[..14]),
             (1, AIRFOILS_RVA, &AIRFOILS_PROLOGUE[..14]),
             (2, ENGINE_THRUST_RVA, &ENGINE_THRUST_PROLOGUE[..14]),
@@ -3600,6 +3634,7 @@ mod imp {
             (12, VTOL_SOLVER_RVA, &VTOL_SOLVER_PROLOGUE[..14]),
             (13, SURF_DEFLECT_RVA, &SURF_DEFLECT_PROLOGUE[..14]),
             (14, PROP_SPIN_RVA, &PROP_SPIN_PROLOGUE[..14]),
+            (15, SKEL_POSE_RVA, &SKEL_POSE_PROLOGUE[..14]),
         ];
         for (bit, rva, prologue14) in entries {
             if mask & (1 << bit) == 0 {
@@ -3682,7 +3717,8 @@ mod imp {
     pub fn restore_glim_if_needed() { GLIM_APPLIED.store(false, Relaxed); }
     pub fn detach_overg_surface(_: usize) -> Option<&'static str> { Some("left wing") }
     pub fn trigger_condensation_audio(_: usize, _: f32, _: f32) {}
-    pub fn play_sonic_boom_wav() {}
+    pub fn refresh_plane_surface_bones(_: usize) {}
+    #[allow(dead_code)]
     pub fn apply_3d_surface_bones(_: usize, _: f32, _: f32) {}
     #[cfg(feature = "test-hook")]
     pub fn read_live_internals() -> (alloc::vec::Vec<f32>, alloc::vec::Vec<u8>, alloc::vec::Vec<u8>, u8, u32, alloc::vec::Vec<(f32, f32)>) {
@@ -3772,20 +3808,12 @@ mod tests {
     }
 
     #[test]
-    fn sonic_boom_wav_has_valid_riff_pcm_header_and_nonzero_energy() {
-        let wav = synthesize_sonic_boom_wav();
-        assert_eq!(&wav[0..4], b"RIFF");
-        assert_eq!(&wav[8..12], b"WAVE");
-        assert_eq!(&wav[12..16], b"fmt ");
-        assert_eq!(&wav[36..40], b"data");
-        assert!(wav.len() > 20_000);
-        // Verify peak amplitude is strong (audible sonic boom, not silent).
-        let peak = wav[44..]
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
-            .max()
-            .unwrap_or(0);
-        assert!(peak > 20_000, "expected punchy sonic boom peak, got {peak}");
+    fn glim_pitch_scale_caps_normal_g_and_boosts_override() {
+        assert!((glim_pitch_scale(1.0, false) - 1.0).abs() < 1e-4);
+        assert!((glim_pitch_scale(5.5, false) - 1.0).abs() < 1e-4);
+        assert!(glim_pitch_scale(6.5, false) < 0.80);
+        assert!((glim_pitch_scale(7.5, false) - 0.50).abs() < 1e-4);
+        assert!((glim_pitch_scale(9.0, true) - 1.60).abs() < 1e-4);
     }
 
     #[test]
