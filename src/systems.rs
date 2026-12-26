@@ -231,8 +231,8 @@ static MACH_BOOM_PENDING: AtomicBool = AtomicBool::new(false);
 static MACH_BOOM_ARMED: AtomicBool = AtomicBool::new(true);
 static MACH_LAST_BOOM_MS: AtomicU64 = AtomicU64::new(0);
 static MACH_VAPOR_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
-static MACH_PUFF_LEFT: AtomicU8 = AtomicU8::new(0);
-static MACH_PUFF_NEXT_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+static HIGH_ALT_LOG_MS: AtomicU64 = AtomicU64::new(0);
 static BONE_DUMP_DONE: AtomicBool = AtomicBool::new(false);
 static SKEL_APPLY_LOGGED: AtomicBool = AtomicBool::new(false);
 static CLIMB_BOOST_MULT: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0f
@@ -1353,54 +1353,6 @@ pub fn update_player_aircraft(g: &Game<'_>, plane_addr: Option<usize>, heli_addr
     }
 }
 
-/// Spawns a 2-ring, 8-point white Prandtl-Glauert shock cone directly around the mid-fuselage
-/// behind the cockpit via `PTFX_TRIGGER` (`g.play_particle_effect`), 100% synced to the sonic boom.
-fn spawn_mach_fuselage_puff(g: &Game<'_>, pos: Vec3, fwd: Vec3, right: Vec3, up: Vec3) {
-    const VAPOR_FX: &[&str] = &[
-        "ent_sht_steam",
-        "veh_respray_smoke",
-        "ent_amb_smoke_foundry",
-        "exp_grd_smoke",
-        "weap_smoke_grenade",
-        "proj_flare_smoke",
-        "veh_backfire",
-    ];
-    let eff = VAPOR_FX
-        .iter()
-        .map(|&n| ParticleEffect::from_name(n))
-        .find(|&e| g.is_particle_effect_loaded(e))
-        .or_else(|| g.particle_effects().first().copied());
-    let Some(eff) = eff else { return };
-    // Two concentric expanding rings forming a conical Mach vapor collar around the fuselage:
-    // Ring 1 (narrower, right behind canopy, y = -0.30, r = 0.85m)
-    // Ring 2 (wider, mid-fuselage, y = -1.25, r = 1.65m)
-    const RING: [(f32, f32, f32, f32); 8] = [
-        ( 0.00, -0.30,  0.85, 1.6),
-        ( 0.85, -0.30,  0.00, 1.6),
-        ( 0.00, -0.30, -0.85, 1.6),
-        (-0.85, -0.30,  0.00, 1.6),
-        ( 1.15, -1.25,  1.15, 2.3),
-        ( 1.15, -1.25, -1.15, 2.3),
-        (-1.15, -1.25, -1.15, 2.3),
-        (-1.15, -1.25,  1.15, 2.3),
-    ];
-    for (rx, fy, uz, scale) in RING {
-        let opts = EffectOptions {
-            rotation: Vec3::ZERO,
-            scale,
-            colour: Some([0.97, 0.99, 1.0, 0.85]),
-        };
-        let p = Vec3::new(
-            pos.x + right.x * rx + fwd.x * fy + up.x * uz,
-            pos.y + right.y * rx + fwd.y * fy + up.y * uz,
-            pos.z + right.z * rx + fwd.z * fy + up.z * uz,
-        );
-        if g.play_particle_effect(eff, p, opts).is_ok() {
-            PTFX_SPAWNED.fetch_add(1, Relaxed);
-        }
-    }
-}
-
 /// Spawns one PTFX burst from a prioritized list of loaded core GTA VI effects.
 fn spawn_cm_ptfx(g: &Game<'_>, pos: Vec3, is_flare: bool) {
     const FLARE_FX: &[&str] = &[
@@ -1637,8 +1589,6 @@ pub fn physics_step(g: &Game<'_>, veh: &Vehicle<'_>) {
         if fired {
             MACH_LAST_BOOM_MS.store(now, Relaxed);
             MACH_VAPOR_UNTIL_MS.store(now + MACH_VAPOR_BURST_MS, Release);
-            MACH_PUFF_LEFT.store(4, Relaxed);
-            MACH_PUFF_NEXT_MS.store(now, Relaxed);
             MACH_BOOMS.fetch_add(1, Relaxed);
             MACH_BOOM_PENDING.store(true, Release);
             let boom_pos = Vec3::new(
@@ -1656,12 +1606,6 @@ pub fn physics_step(g: &Game<'_>, veh: &Vehicle<'_>) {
             // SAFETY: verified FIRE::ADD_EXPLOSION(vec3, i32, f32, bool, bool, f32) at 0x03C0_4930.
             let _ = unsafe { g.call_by_hash(HASH_ADD_EXPLOSION, &a, 0) };
             imp::trigger_condensation_audio(addr, 1.0, 1.0);
-        }
-        let puffs = MACH_PUFF_LEFT.load(Relaxed);
-        if puffs > 0 && now >= MACH_PUFF_NEXT_MS.load(Relaxed) {
-            MACH_PUFF_LEFT.store(puffs - 1, Relaxed);
-            MACH_PUFF_NEXT_MS.store(now + 45, Relaxed);
-            spawn_mach_fuselage_puff(g, pos, fwd, right, up);
         }
     } else {
         MACH_ACTIVE.store(false, Relaxed);
@@ -2041,10 +1985,19 @@ mod imp {
         0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x48,
     ];
 
+    // Hook 19: Render camera frame -> viewport projection builder (`0x04A2_47E0`, 15-byte prologue,
+    // 100% uncontested). `rcx` = `camFrame*` where `+0x50` is the final rendered FOV (`f32`) right
+    // before GPU upload — locks out aircraft weapon-aim FOV zoom-in cleanly!
+    const CAM_PROJ_RVA: u32 = 0x04A2_47E0;
+    const CAM_PROJ_PROLOGUE: [u8; 15] = [
+        0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x48, 0xc5, 0xf8, 0x29, 0x74, 0x24, 0x30,
+    ];
+
     // Helper game function RVAs (called, not hooked):
     const APPLY_LINEAR_FORCE_RVA: usize = 0x002C_9260;  // Plane_ApplyLinearForce(force_vec4*, veh*)
-    const SET_ENTITY_MAX_SPEED_RVA: usize = 0x0275_1180; // SetEntityMaxSpeed(model_info*, comp13*, max_speed)
-    const GET_GAMEPLAY_DIRECTOR_RVA: usize = 0x0507_3C10; // GetGameplayCamDirector() -> dir* (FOV at +0x1D0)
+    const SET_ENTITY_MAX_SPEED_RVA: usize = 0x0275_1180; // SetEntityMaxSpeed(model_info*, [veh+0x38], max_speed)
+    const LOOKUP_COND_VFX_INFO_RVA: usize = 0x0405_AD30; // LookupPlaneCondVfxInfo(id) -> info* (hash at +0x00)
+    const APPLY_COND_CMD_CLEAN_RVA: usize = 0x0339_3D90; // PlaneVfx_ApplyCondensationCmdClean(cmd*) -> u8
     const GET_POS_RVA: usize = 0x04DC_3790;            // DecodeQuantizedPos(in_q16*, out_vec4*)
     const COMP13_PHYS_GET_RVA: usize = 0x050B_B780;    // Physics component getter (comp_id -> comp13*)
     const GET_MASS_RVA: usize = 0x04DD_13D0;           // phInst_GetMass([comp13 + 8] -> f32)
@@ -2091,6 +2044,7 @@ mod imp {
     static TRAMP_SKEL_SYNC: AtomicUsize = AtomicUsize::new(0);
     static TRAMP_CEIL_ACT: AtomicUsize = AtomicUsize::new(0);
     static TRAMP_SKEL_MAIN: AtomicUsize = AtomicUsize::new(0);
+    static TRAMP_CAM_PROJ: AtomicUsize = AtomicUsize::new(0);
     static OURS: AtomicU32 = AtomicU32::new(0);
 
     type SolverFn = unsafe extern "system" fn(*mut u8, *mut u8, *mut u8, *mut u8);
@@ -2099,10 +2053,12 @@ mod imp {
     type SkelVehFn = unsafe extern "system" fn(*mut u8);
     type SkelSyncFn = unsafe extern "system" fn(*mut u8, *mut u8, *mut u8);
     type SkelMainFn = unsafe extern "system" fn(*mut u8) -> u8;
+    type CamProjFn = unsafe extern "system" fn(*mut u8, *mut u8, *mut u8);
     type CeilActFn = unsafe extern "system" fn(*mut u8, u32, u8, f32, f32);
     type ApplyLinearForceFn = unsafe extern "system" fn(*const [f32; 4], *mut u8);
     type SetEntityMaxSpeedFn = unsafe extern "system" fn(*const u8, *const u8, f32);
-    type GetGameplayDirectorFn = unsafe extern "system" fn() -> *mut u8;
+    type LookupCondVfxInfoFn = unsafe extern "system" fn(u32) -> *const u8;
+    type ApplyCondCmdCleanFn = unsafe extern "system" fn(*const u8) -> u8;
     type GetPosFn = unsafe extern "system" fn(*const u8, *mut [f32; 4]);
     type GetMassFn = unsafe extern "system" fn(*const u8) -> f32;
     type GetVelFn = unsafe extern "system" fn(*const u8, *mut [f32; 4]);
@@ -2451,8 +2407,8 @@ mod imp {
         ]
     }
 
-    /// Resolves `bone_idx -> slot` in GTA VI's `crSkeleton` (`0x04DA_5B4D`: `slot_to_bone` starts
-    /// at `(2 * active + 1) * 0x30`, and `bone_to_slot` starts `total * 2` bytes after that!).
+    /// Resolves `bone_idx -> slot` in GTA VI's `crSkeleton` (`PoseAndUpdateFused` at `0x04DA_5964`:
+    /// `bone_to_slot[bone_idx]` is at `buf + (2 * active + 1) * 0x30 + bone_idx * 2`, NO `+ total * 2`!).
     unsafe fn skel_bone_slot(skel: *const u8, bone_idx: i32) -> Option<(usize, usize, usize)> {
         if skel.is_null() || bone_idx < 0 {
             return None;
@@ -2464,7 +2420,7 @@ mod imp {
         if buf < 0x10000 || active == 0 || total == 0 || active > 2048 || total > 2048 || bi >= total {
             return None;
         }
-        let map_off = (2 * active + 1) * 0x30 + total * 2 + bi * 2;
+        let map_off = (2 * active + 1) * 0x30 + bi * 2;
         let slot = (buf as *const u8).add(map_off).cast::<i16>().read_unaligned();
         if slot < 0 || (slot as usize) >= active {
             return None;
@@ -2678,6 +2634,30 @@ mod imp {
             apply_plane_skel_deflections(pskel as *mut u8, "skel_main");
         }
         ret
+    }
+
+    // --- Hook 19: Render camera frame -> viewport projection builder (0x04A2_47E0) --------------
+    // Locks out aircraft weapon-aim FOV zoom-in (`cam_frame + 0x50`) right before GPU upload!
+    unsafe extern "system" fn cam_proj_hook(cam_frame: *mut u8, arg2: *mut u8, viewport: *mut u8) {
+        if !cam_frame.is_null() && PLAYER_VEH.load(Relaxed) != 0 && CFG_NO_WPN_ZOOM.load(Relaxed) {
+            let fov_ptr = cam_frame.add(0x50).cast::<f32>();
+            let cur_fov = fov_ptr.read_unaligned();
+            if cur_fov.is_finite() && (20.0..=110.0).contains(&cur_fov) {
+                let base_bits = BASE_CAM_FOV_BITS.load(Relaxed);
+                if base_bits == NONE_F32 {
+                    BASE_CAM_FOV_BITS.store(cur_fov.to_bits(), Relaxed);
+                } else {
+                    let base_fov = f32::from_bits(base_bits);
+                    if cur_fov > base_fov + 0.25 {
+                        BASE_CAM_FOV_BITS.store(cur_fov.to_bits(), Relaxed);
+                    } else if cur_fov < base_fov - 1.5 {
+                        fov_ptr.write_unaligned(base_fov);
+                    }
+                }
+            }
+        }
+        let t = TRAMP_CAM_PROJ.load(Acquire);
+        core::mem::transmute::<usize, CamProjFn>(t)(cam_frame, arg2, viewport);
     }
 
     pub fn apply_3d_surface_bones(veh_addr: usize, brk: f32, flp: f32) {
@@ -2913,32 +2893,9 @@ mod imp {
 
             // Apply 60/120 Hz native physics forces via GTA VI's `Plane_ApplyLinearForce` (`0x002C_9260`):
             //   1. High-altitude sea-level thrust & upright wing-lift restoration above 1,000m (climbs past 1,900m -> 10,000m+).
-            //   2. Supersonic Wet Afterburner thrust + live `SetEntityMaxSpeed(300)` uncap (breaks past Mach 1.3 -> Mach 1.6-1.85+).
+            //   2. Supersonic Wet Afterburner thrust + live `SetEntityMaxSpeed(model_info, [veh+0x38], 300)` uncap (breaks past Mach 1.3 -> Mach 1.6-1.85+).
             //   3. Dry MIL subsonic drag governor (keeps Dry MIL ~75 m/s when 2-Stage AB Switch is ON).
-            //   4. `No Weapon Camera Zoom`: prevent `[g_GameplayCamDirector + 0x1D0]` FOV from narrowing on weapon fire.
             let b = base();
-            if b != 0 && CFG_NO_WPN_ZOOM.load(Relaxed) {
-                let dir = core::mem::transmute::<usize, GetGameplayDirectorFn>(b + GET_GAMEPLAY_DIRECTOR_RVA)();
-                if !dir.is_null() {
-                    let fov_ptr = dir.add(0x1D0).cast::<f32>();
-                    let cur_fov = fov_ptr.read_unaligned();
-                    if cur_fov.is_finite() && (20.0..=110.0).contains(&cur_fov) {
-                        let base_bits = BASE_CAM_FOV_BITS.load(Relaxed);
-                        if base_bits == NONE_F32 {
-                            BASE_CAM_FOV_BITS.store(cur_fov.to_bits(), Relaxed);
-                        } else {
-                            let base_fov = f32::from_bits(base_bits);
-                            if cur_fov > base_fov + 0.25 {
-                                // Smoothly track wider FOV (e.g. player cycled camera mode or speed FOV).
-                                BASE_CAM_FOV_BITS.store(cur_fov.to_bits(), Relaxed);
-                            } else if cur_fov < base_fov - 1.5 {
-                                // Block weapon-aim FOV zoom-in while keeping normal flight FOV untouched!
-                                fov_ptr.write_unaligned(base_fov);
-                            }
-                        }
-                    }
-                }
-            }
             let comp_id = veh_comp_id(veh);
             let rev_or_off = ENGINE_MASTER_OFF.load(Relaxed) || REV_THRUST_ON.load(Relaxed) || TAXI_REV_ON.load(Relaxed);
             let num_eng = NUM_ENGINES.load(Relaxed);
@@ -2952,13 +2909,15 @@ mod imp {
                 let comp13 = get_comp(COMP13_PHYS_GET_RVA, comp_id);
                 if !comp13.is_null() {
                     // Uncap `phCollider::m_MaxSpeed` (`0x0275_1180`) every physics tick in Wet AB
+                    // using `[veh + 0x38]` (verified from `SET_ENTITY_MAX_SPEED` at `0x03C2_63B3`!)
                     // so GTA VI's ~104 m/s (Mach 1.3) speed clamp never caps supersonic jets!
                     if AB_WET_ACTIVE.load(Relaxed) {
                         let model_info = veh.add(0x20).cast::<*const u8>().read_unaligned();
-                        if !model_info.is_null() {
+                        let phys_wrap = veh.add(0x38).cast::<*const u8>().read_unaligned();
+                        if !model_info.is_null() && !phys_wrap.is_null() {
                             core::mem::transmute::<usize, SetEntityMaxSpeedFn>(b + SET_ENTITY_MAX_SPEED_RVA)(
                                 model_info,
-                                comp13,
+                                phys_wrap,
                                 300.0,
                             );
                         }
@@ -3001,6 +2960,25 @@ mod imp {
                             if ROOT_CEILING_PATCHED.load(Relaxed) {
                                 let mut pos = [0.0f32; 4];
                                 core::mem::transmute::<usize, GetPosFn>(b + GET_POS_RVA)(veh.add(0x70), &mut pos);
+                                if pos[2] > 1800.0 {
+                                    let now = NOW_MS.load(Relaxed);
+                                    let last = HIGH_ALT_LOG_MS.load(Relaxed);
+                                    if now.saturating_sub(last) >= 2000 {
+                                        HIGH_ALT_LOG_MS.store(now, Relaxed);
+                                        let fi_thr = flight_input.cast::<f32>().read_unaligned();
+                                        let fi_rol = flight_input.add(0x08).cast::<f32>().read_unaligned();
+                                        let fi_pit = flight_input.add(0x0C).cast::<f32>().read_unaligned();
+                                        let fi_yaw = flight_input.add(0x10).cast::<f32>().read_unaligned();
+                                        let c19 = get_comp(COMP19_GET_RVA, comp_id);
+                                        let c19_260 = if !c19.is_null() { c19.add(0x260).cast::<f32>().read_unaligned() } else { -1.0 };
+                                        let c12 = get_comp(COMP12_GET_RVA, comp_id);
+                                        let c12_108 = if !c12.is_null() { c12.add(0x108).cast::<f32>().read_unaligned() } else { -1.0 };
+                                        viper::log!(
+                                            "aircraft-tools: high-alt diag z={:.1} spd={:.1} vel=({:.1},{:.1},{:.1}) fi=(t={:.2},r={:.2},p={:.2},y={:.2}) c19_260={:.3} c12_108={:.3}",
+                                            pos[2], spd, vel[0], vel[1], vel[2], fi_thr, fi_rol, fi_pit, fi_yaw, c19_260, c12_108
+                                        );
+                                    }
+                                }
                                 let base_thr = f32::from_bits(LAST_THROTTLE.load(Relaxed));
                                 let cmult = f32::from_bits(CLIMB_BOOST_MULT.load(Relaxed));
                                 let (fa, ua) = high_alt_force_accel(pos[2], spd, base_thr, fwd[2], up[2], cmult);
@@ -3555,28 +3533,35 @@ mod imp {
     }
 
     // --- Hook 5: VehicleVfx_UpdateThrottleEngineFx (0x0339_2FD0) --------------------------------
+    // Never latch `[comp46 + 0x254]` bit `0x10`! Temporarily set it ONLY for the duration of
+    // `orig` when `AB_WET_ACTIVE` is true, and always restore/clear bit `0x10` immediately after.
 
     unsafe extern "system" fn ab_vfx_hook(veh: *const u8, vfx_cfg: *const u8) {
         let pveh = PLAYER_VEH.load(Acquire);
+        let mut comp46_to_restore: (*mut u8, u8) = (core::ptr::null_mut(), 0);
         if pveh != 0 && veh as usize == pveh && IS_JET.load(Relaxed) {
             let wet = AB_WET_ACTIVE.load(Relaxed);
             let gated = CFG_AB_SWITCH.load(Relaxed);
-            if wet || gated {
+            let comp_id = veh_comp_id(veh);
+            let comp46 = get_comp(COMP46_GET_RVA, comp_id);
+            if wet {
                 AB_VFX_HITS.fetch_add(1, Relaxed);
-                let comp_id = veh_comp_id(veh);
-                let comp46 = get_comp(COMP46_GET_RVA, comp_id);
-                if wet {
-                    // Always force full Wet AB exhaust plume on BOTH DualSense and HOTAS!
-                    if !comp46.is_null() {
-                        let cur = comp46.add(0x254).read();
-                        comp46.add(0x254).write(cur | 0x10);
-                    }
-                    AB_VFX_FORCED.fetch_add(1, Relaxed);
-                } else {
-                    if !comp46.is_null() {
-                        let cur = comp46.add(0x254).read();
+                if !comp46.is_null() {
+                    let orig_b = comp46.add(0x254).read();
+                    comp46_to_restore = (comp46, orig_b & !0x10);
+                    comp46.add(0x254).write(orig_b | 0x10);
+                }
+                AB_VFX_FORCED.fetch_add(1, Relaxed);
+            } else {
+                // Always ensure bit 0x10 is clear when NOT in Wet AB so DualSense never latches max flame!
+                if !comp46.is_null() {
+                    let cur = comp46.add(0x254).read();
+                    if (cur & 0x10) != 0 {
                         comp46.add(0x254).write(cur & !0x10);
                     }
+                }
+                if gated {
+                    AB_VFX_HITS.fetch_add(1, Relaxed);
                     AB_VFX_SUPPRESSED.fetch_add(1, Relaxed);
                     return;
                 }
@@ -3584,16 +3569,80 @@ mod imp {
         }
         let t = TRAMP_AB_VFX.load(Acquire);
         core::mem::transmute::<usize, VfxFn>(t)(veh, vfx_cfg);
+        if !comp46_to_restore.0.is_null() {
+            comp46_to_restore.0.add(0x254).write(comp46_to_restore.1);
+        }
     }
 
     // --- Hook 6: PlaneVfx_UpdateCondensation (0x0339_3640) --------------------------------------
-    // Pass-through for GTA VI's native wing-surface condensation (our 360° fuselage Mach 1 shock
-    // cone is spawned directly around the mid-fuselage via `PTFX_TRIGGER` in `physics_step`,
-    // 100% synced to the `FIRE::ADD_EXPLOSION` sonic boom!).
+    // During the Mach 1 burst window (`now < MACH_VAPOR_UNTIL_MS`, 100% synced to `FIRE::ADD_EXPLOSION`),
+    // invokes GTA VI's native `PlaneVfx_ApplyCondensationCmdClean` (`0x0339_3D90`) with the plane's
+    // guaranteed-loaded condensation PTFX hash (`LookupPlaneCondVfxInfo` `0x0405_AD30`), `bone_idx = -1`
+    // (vehicle entity space), and explicit **identity 3x3 + fuselage-center `[x, y, z, 1]`** 4x4 matrices
+    // at 4 symmetric collar positions around the mid-fuselage!
 
     unsafe extern "system" fn cond_vfx_hook(veh: *const u8, vfx_cfg: *const u8) {
         let t = TRAMP_COND_VFX.load(Acquire);
         core::mem::transmute::<usize, VfxFn>(t)(veh, vfx_cfg);
+
+        let pveh = PLAYER_VEH.load(Acquire);
+        if pveh == 0 || veh as usize != pveh || vfx_cfg.is_null() || !CFG_MACH_CONE.load(Relaxed) {
+            return;
+        }
+        let now = NOW_MS.load(Relaxed);
+        if now >= MACH_VAPOR_UNTIL_MS.load(Acquire) {
+            return;
+        }
+        let b = base();
+        if b == 0 {
+            return;
+        }
+        let cfg_id = vfx_cfg.add(0x0C).cast::<u32>().read_unaligned();
+        let info = core::mem::transmute::<usize, LookupCondVfxInfoFn>(b + LOOKUP_COND_VFX_INFO_RVA)(cfg_id);
+        if info.is_null() {
+            return;
+        }
+        let ptfx_hash = info.cast::<u32>().read_unaligned();
+        if ptfx_hash == 0 {
+            return;
+        }
+        MACH_PTFX_HASH_SEEN.store(ptfx_hash, Relaxed);
+        let Some(pool_id) = compute_entity_pool_id(veh) else {
+            return;
+        };
+        let apply = core::mem::transmute::<usize, ApplyCondCmdCleanFn>(b + APPLY_COND_CMD_CLEAN_RVA);
+        // 4 symmetric fuselage-collar positions behind cockpit (verified 0x80-byte cmd layout from 0x03393A9E):
+        const COLLAR: [(u64, [f32; 3], f32); 4] = [
+            (0xD0, [ 0.00, -0.40,  0.55], 2.4),
+            (0xD1, [ 0.00, -0.40, -0.35], 2.4),
+            (0xD2, [ 0.90, -0.85,  0.10], 2.4),
+            (0xD3, [-0.90, -0.85,  0.10], 2.4),
+        ];
+        #[repr(C, align(16))]
+        struct CondCmd([u8; 0x80]);
+        for (slot_id, offset, scale) in COLLAR {
+            let mut cmd = CondCmd([0u8; 0x80]);
+            let p = cmd.0.as_mut_ptr();
+            p.cast::<u32>().write_unaligned(pool_id);
+            p.add(0x10).cast::<u64>().write_unaligned(slot_id);
+            p.add(0x18).cast::<u32>().write_unaligned(ptfx_hash);
+            p.add(0x20).cast::<*const u8>().write_unaligned(veh);
+            p.add(0x28).cast::<i32>().write_unaligned(-1); // entity-space attachment
+            // Identity 3x3 rotation + local fuselage translation at +0x30..+0x70
+            let m = p.add(0x30).cast::<f32>();
+            m.add(0).write_unaligned(1.0);
+            m.add(5).write_unaligned(1.0);
+            m.add(10).write_unaligned(1.0);
+            m.add(12).write_unaligned(offset[0]);
+            m.add(13).write_unaligned(offset[1]);
+            m.add(14).write_unaligned(offset[2]);
+            m.add(15).write_unaligned(1.0);
+            p.add(0x70).cast::<f32>().write_unaligned(1.0); // speed evo
+            p.add(0x74).cast::<f32>().write_unaligned(1.0); // angle evo
+            p.add(0x78).cast::<f32>().write_unaligned(scale); // scale
+            apply(p);
+            MACH_VFX_HITS.fetch_add(1, Relaxed);
+        }
     }
 
     // --- Hook 7: CHeli_FlightPhysicsSolver (0x038E_6E40) & VTOL Hover Solver (0x038E_5D50) ------
@@ -3950,6 +3999,7 @@ mod imp {
         hook_one!(16, SKEL_SYNC_RVA, SKEL_SYNC_PROLOGUE, skel_sync_hook, TRAMP_SKEL_SYNC, "skel_sync");
         hook_one!(17, CEIL_ACT_RVA, CEIL_ACT_PROLOGUE, ceil_act_hook, TRAMP_CEIL_ACT, "ceil_act");
         hook_one!(18, SKEL_MAIN_RVA, SKEL_MAIN_PROLOGUE, skel_main_hook, TRAMP_SKEL_MAIN, "skel_main");
+        hook_one!(19, CAM_PROJ_RVA, CAM_PROJ_PROLOGUE, cam_proj_hook, TRAMP_CAM_PROJ, "cam_proj");
 
         OURS.store(mask, Release);
         results.join(", ")
@@ -3965,7 +4015,7 @@ mod imp {
         if b == 0 {
             return;
         }
-        let entries: [(u32, u32, &[u8]); 19] = [
+        let entries: [(u32, u32, &[u8]); 20] = [
             (0, SOLVER_RVA, &SOLVER_PROLOGUE[..14]),
             (1, AIRFOILS_RVA, &AIRFOILS_PROLOGUE[..14]),
             (2, ENGINE_THRUST_RVA, &ENGINE_THRUST_PROLOGUE[..14]),
@@ -3985,6 +4035,7 @@ mod imp {
             (16, SKEL_SYNC_RVA, &SKEL_SYNC_PROLOGUE[..14]),
             (17, CEIL_ACT_RVA, &CEIL_ACT_PROLOGUE[..14]),
             (18, SKEL_MAIN_RVA, &SKEL_MAIN_PROLOGUE[..14]),
+            (19, CAM_PROJ_RVA, &CAM_PROJ_PROLOGUE[..14]),
         ];
         for (bit, rva, prologue14) in entries {
             if mask & (1 << bit) == 0 {
