@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.6.4-beta.6
+
+- **Fixed: Full pitch/roll/yaw control authority restored above `1,900 m` (no more control lockout!).**
+  - Added **Hook #17 (`CeilingLimitAction`, `RVA 0x00B8_5580`, `ceil_act:ok`)** to block GTA VI's above-ceiling boundary lockout even when vehicle/zone flag `0x452 & 2` bypasses `GetFlightCeilingZ`.
+  - Added smooth 60/120 Hz high-altitude rotational control torque restoration (`high_alt_control_torque` via `Plane_ApplyAngularTorque` `0x002C_94B0`) above `1,500 m`, so pitch, roll, and yaw stay crisp and responsive in thin air at `2,000 m – 10,000 m+`.
+- **Fixed: 3D visual Airbrakes & Flaps bone-slot indexing bug in `crSkeleton`.**
+  - Disassembly of `crSkeleton` (`0x04DA_5B4D`) revealed `bone_to_slot[bi]` sits at `(2 * active + 1) * 0x30 + total * 2 + bi * 2` (after `slot_to_bone[total]`); previously missing `+ total * 2` caused `rotate_skel_bone_x` inside `skel_veh` to read the wrong slot! Now rotates the exact live `airbrake_l/r` (`[2, 5]`) and `aileron_l/r` (`[140, 154]`) flaperon slots and logs the resolved slots for verification.
+- **Fixed: DualSense Afterburner now works immediately with `Fly with HOTAS` OFF.**
+  - `sys_ab_switch` saved in `viper.toml` no longer locks DualSense into Dry MIL when `Fly with HOTAS` is OFF; holding full throttle (`> 85%`) on DualSense automatically ignites supersonic Wet Afterburner.
+- **Tuned: Dry MIL cruise speed raised from `66 m/s` to `~75 m/s`.**
+  - Raised Dry MIL jet throttle cap (`0.62 -> 0.78`) and subsonic governor (`0.90 -> 0.94 * mach`, `~75.2 m/s` at `mach=80`) while keeping Dry MIL cleanly below Mach 1 until Wet AB is engaged.
+- **Fixed: Mach 1 fuselage vapor cone strictly synced to the sonic boom.**
+  - Synced vapor cone emission exclusively to the exact Mach 1 sonic boom crossing (`MACH_VAPOR_UNTIL_MS`), anchored `CondensationCmd` to chassis root `bone_idx = 0`, and added a 3-ring white mid-fuselage core PTFX shock collar right behind the cockpit.
+
 ## v0.6.4-beta.5
 
 - **Fixed: High-altitude climb past `1,900 m` -> `10,000 m+` & Supersonic Wet Afterburner (`Mach 1.5–1.85+`) moved into GTA VI's native 60/120 Hz physics solver.**
