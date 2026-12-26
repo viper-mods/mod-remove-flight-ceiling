@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.6.4-beta.4
+
+- **Fixed: High-altitude climb past `1,900 m` (all the way to `10,000 m+`) on both HOTAS and DualSense.**
+  - `flight.rs` now reads live `systems::pilot_throttle()` alongside game controls so HOTAS plane throttle is never missed above `1,000 m`, and smoothly restores full sea-level forward thrust & upright wing lift starting at `1,000 m` (reaching 100% by `1,800 m`, before GTA VI's `~1,900 m` thin-air stall wall) while preserving instant nose-down dive control.
+- **Fixed: Clear Dry MIL (< Mach 1) vs Wet Afterburner (Mach 1.5–1.8+ = `120–148+ m/s`) speed separation.**
+  - Binding an `Afterburner` HOTAS button now automatically activates 2-stage Dry MIL / Wet AB (no separate hidden toggle required).
+  - Dry MIL caps jet engine throttle at `62%` and enforces a smooth subsonic governor around `Mach 0.90–0.94` (`~72–75 m/s`) so you cannot break Mach 1 without engaging Wet Afterburner.
+  - Uncapped `SET_VEHICLE_MAX_SPEED` / `SET_ENTITY_MAX_SPEED` (`300 m/s`) at all altitudes for jets so Wet Afterburner cleanly breaks through the vanilla `Mach 1.26` (`100 m/s`) ceiling and surges past **Mach 1.5–1.8+**.
+- **Fixed: 360° fuselage-centered Mach 1 Prandtl-Glauert vapor cone (`reg_slot 0xB7..0xBA`).**
+  - Moved the fuselage Mach cone emitters off `0xD0..0xD4` (which were ignored outside GTA VI's vehicle PTFX slot range) onto `0xB7..0xBA` (immediately after Lazer's 10 wing slots `0xAD..0xB6`), oriented as 2 horizontal + 2 vertical 90°-rolled condensation discs centered right behind the cockpit (`Mach 0.95–1.06` band + `900 ms` Mach 1 boom burst), while keeping the `FIRE::ADD_EXPLOSION` sonic boom sound unchanged.
+- **New: `No Weapon Camera Zoom` toggle (default ON, in `Flight Systems -> Fighter & Aero` + `viper.toml`).**
+  - Suppresses aircraft weapon-aim camera zoom inputs (`INPUT_VEH_PLANE_AIM = 231`, `INPUT_VEH_FLY_ATTACK_CAMERA = 238`, `INPUT_VEH_AIM = 162`) while piloting planes or helicopters (both HOTAS and DualSense), stopping the camera from zooming in when firing weapons on the Lazer without affecting cannons or missiles (`232` / `230`).
+
 ## v0.6.4-beta.3
 
 - **Fixed: 3D visual Flaps & Airbrakes hooks now install cleanly alongside ped/body mods (`skel_job:ok, skel_sync:ok`).**

@@ -504,13 +504,14 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
     }
 
     // Always inspect piloted vehicle so Flight Systems attach to planes & helicopters even if HOTAS is off.
-    let check = inspect_vehicle(g);
-    let plane_addr = check.as_ref().and_then(|c| (c.craft == Some(Craft::Plane)).then_some(c.addr));
-    let heli_addr = check.as_ref().and_then(|c| (c.craft == Some(Craft::Heli)).then_some(c.addr));
-    let ped_addr = check.as_ref().map(|c| c.me_addr).filter(|&a| a != 0);
+    let raw_check = inspect_vehicle(g);
+    let any_craft = raw_check.as_ref().and_then(|c| c.craft).is_some();
+    let plane_addr = raw_check.as_ref().and_then(|c| (c.craft == Some(Craft::Plane)).then_some(c.addr));
+    let heli_addr = raw_check.as_ref().and_then(|c| (c.craft == Some(Craft::Heli)).then_some(c.addr));
+    let ped_addr = raw_check.as_ref().map(|c| c.me_addr).filter(|&a| a != 0);
     systems::update_player_aircraft(g, plane_addr, heli_addr, ped_addr);
 
-    let check = if f.cfg.enabled { check } else { None };
+    let check = if f.cfg.enabled { raw_check } else { None };
     if let Some(ref c) = check {
         VEH_TYPE.store(c.vtype.unwrap_or(0), Relaxed);
         VEH_STATE.store(
@@ -548,9 +549,8 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
         Some((Craft::Heli, _)) => 2,
         None => 0,
     };
-    if f.cfg.enabled {
-        // Ensure HID handles & reader thread stay alive even after Pause/Start menu transitions.
-        if hid::available() && !hid::is_open() {
+    if f.cfg.enabled || (any_craft && f.cfg.sys_no_wpn_zoom) {
+        if f.cfg.enabled && hid::available() && !hid::is_open() {
             hid::set_keep_open(true);
             hid::ensure_open();
             start_thread();
@@ -561,7 +561,7 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
             viper::log!("aircraft-tools: HOTAS flight: {}", f.hooks_line);
         }
     }
-    if code != 0 {
+    if code != 0 || (any_craft && f.cfg.sys_no_wpn_zoom) {
         // Bindings move with the control scheme (pad / keyboard): resolve every run, but NEVER
         // clobber a valid non-zero ActionState with 0 during Pause/Start menu scheme transitions!
         for (i, id) in inject::SLOT_IDS.iter().enumerate() {
@@ -576,6 +576,7 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
     // Axes hook is active ONLY inside a piloted aircraft; pad hook is active whenever Fly with HOTAS
     // is ON (on foot, `publish` restricts `PAD_MASK` to Enter/Exit Aircraft only).
     inject::set_active(code != 0 && axes, f.cfg.enabled && pad);
+    inject::set_no_wpn_zoom(any_craft && axes && f.cfg.sys_no_wpn_zoom);
     if code != f.last_craft {
         let t = craft.map(|(_, t)| t).unwrap_or(0);
         viper::log!(
@@ -630,9 +631,21 @@ fn tick(g: &Game<'_>, f: &mut Flyer) {
             // Afterburner switch (toggle or hold mode).
             if f.cfg.mod_buttons[ModAction::Afterburner as usize].is_some() {
                 if f.cfg.sys_ab_hold {
-                    systems::set_afterburner_on(held(ModAction::Afterburner));
+                    let down = held(ModAction::Afterburner);
+                    let was = (prev & ModAction::Afterburner.bit()) != 0;
+                    systems::set_afterburner_on(down);
+                    if down != was {
+                        viper::log!(
+                            "aircraft-tools: Afterburner (hold) -> {}",
+                            if down { "WET AB ARMED" } else { "DRY MIL" }
+                        );
+                    }
                 } else if rising(ModAction::Afterburner) {
                     let on = systems::toggle_afterburner();
+                    viper::log!(
+                        "aircraft-tools: Afterburner toggled -> {}",
+                        if on { "WET AB ARMED" } else { "DRY MIL" }
+                    );
                     let _ = g.notify(if on { "Afterburner: WET AB ARMED" } else { "Afterburner: DRY MIL" });
                 }
             }

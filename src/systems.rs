@@ -45,7 +45,7 @@ const CHAFF_ACTIVE_MS: u64 = 3_000;
 const CM_SALVO_INTERVAL_MS: u64 = 150;
 const HASH_SHAKE_GAMEPLAY_CAM: u64 = 0xFD55E49555E017CF; // CAM::SHAKE_GAMEPLAY_CAM(const char*, float)
 const HASH_ADD_EXPLOSION: u64 = 0x6256DACF8290A709; // FIRE::ADD_EXPLOSION(vec3, int, float, bool, bool, float)
-const MACH_VAPOR_BURST_MS: u64 = 520;
+const MACH_VAPOR_BURST_MS: u64 = 900;
 
 /// Runtime configuration synced from `fly::Config`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +72,7 @@ pub struct SysConfig {
     pub cm_cooldown_ms: u16,
     pub ds_haptics: bool,
     pub cold_start: bool,
+    pub no_wpn_zoom: bool,
 }
 
 impl Default for SysConfig {
@@ -95,6 +96,7 @@ impl Default for SysConfig {
             cm_cooldown_ms: 1500,
             ds_haptics: true,
             cold_start: false,
+            no_wpn_zoom: true,
         }
     }
 }
@@ -528,7 +530,7 @@ pub fn compute_engine_throttle(
             let mult = (ab_boost_pct.clamp(115, 165) as f32) / 100.0;
             thr = (thr * mult).clamp(0.0, 1.80);
         } else {
-            thr = thr.min(0.80);
+            thr = thr.min(0.62);
         }
     }
     Some(thr)
@@ -669,6 +671,43 @@ pub fn wet_ab_accel(speed_ms: f32, boost_pct: u8, dt: f32) -> f32 {
 /// True while Wet Afterburner is actively firing on the player's jet.
 pub fn wet_ab_active() -> bool {
     AB_WET_ACTIVE.load(Relaxed)
+}
+
+/// True when the player is piloting a jet aircraft.
+pub fn is_jet_active() -> bool {
+    PLAYER_VEH.load(Relaxed) != 0 && IS_JET.load(Relaxed)
+}
+
+/// Live pilot throttle (`0.0..=1.0`) from HOTAS lever or last `Plane_AeroPhysicsSolver` frame.
+pub fn pilot_throttle() -> f32 {
+    let ht = HOTAS_THROTTLE.load(Relaxed);
+    if ht != NONE_F32 {
+        let v = f32::from_bits(ht);
+        if v.is_finite() {
+            return v.clamp(0.0, 1.0);
+        }
+    }
+    let last = f32::from_bits(LAST_THROTTLE.load(Relaxed));
+    if last.is_finite() {
+        last.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Smooth aerodynamic Dry MIL speed governor (`m/s` deceleration per tick) when 2-stage
+/// Afterburner Switch is active and Wet AB is OFF: keeps Dry MIL cleanly subsonic
+/// (`~Mach 0.90–0.94`) so jets cannot break Mach 1 without engaging Wet Afterburner.
+pub fn dry_mil_drag(speed_ms: f32, mach_speed: f32, dt: f32) -> f32 {
+    if !speed_ms.is_finite() || !mach_speed.is_finite() || !dt.is_finite() || dt <= 0.0 || mach_speed < 40.0 {
+        return 0.0;
+    }
+    let cap = mach_speed * 0.90;
+    if speed_ms <= cap {
+        return 0.0;
+    }
+    let excess = speed_ms - cap;
+    ((excess * 1.8 + 4.0) * dt).min(excess * 0.6)
 }
 
 pub fn set_analog_axes(
@@ -1549,6 +1588,17 @@ pub fn physics_step(g: &Game<'_>, veh: &Vehicle<'_>) {
             vel.x += fwd.x * accel;
             vel.y += fwd.y * accel;
             vel.z += fwd.z * accel;
+            changed = true;
+        }
+    } else if CFG_AB_SWITCH.load(Relaxed) && is_jet && !rev_on && !taxi_rev && speed > 5.0 {
+        // Dry MIL subsonic governor: prevents breaking Mach 1 without engaging Wet Afterburner!
+        let mach = CFG_MACH_SPEED.load(Relaxed) as f32;
+        let decel = dry_mil_drag(speed, mach, dt);
+        if decel > 0.0 {
+            let inv = 1.0 / speed;
+            vel.x -= vel.x * inv * decel;
+            vel.y -= vel.y * inv * decel;
+            vel.z -= vel.z * inv * decel;
             changed = true;
         }
     }
@@ -3309,7 +3359,11 @@ mod imp {
         }
         let now = NOW_MS.load(Relaxed);
         let until = MACH_VAPOR_UNTIL_MS.load(Acquire);
-        if now >= until {
+        let spd = f32::from_bits(SPEED_MS.load(Relaxed));
+        let mach = CFG_MACH_SPEED.load(Relaxed) as f32;
+        let in_transonic = mach >= 40.0 && spd >= mach * 0.95 && spd <= mach * 1.06;
+        let in_burst = now < until;
+        if !in_transonic && !in_burst {
             return;
         }
         let ptfx_hash = resolve_condensation_ptfx_hash(vfx_cfg);
@@ -3322,20 +3376,55 @@ mod imp {
         if b == 0 {
             return;
         }
-        // Fade cleanly over the 520 ms burst window so the vapor cloud expands & vanishes cleanly.
-        let frac = ((until - now) as f32 / (MACH_VAPOR_BURST_MS as f32)).clamp(0.15, 1.0);
+        // Peak intensity at Mach 1.00 (and smooth fade over the 900 ms Mach 1 boom burst).
+        let burst_frac = if in_burst {
+            ((until - now) as f32 / (MACH_VAPOR_BURST_MS as f32)).clamp(0.25, 1.0)
+        } else {
+            0.0
+        };
+        let band_frac = if in_transonic {
+            let d = ((spd - mach) / (mach * 0.06).max(1.0)).abs().clamp(0.0, 1.0);
+            (1.0 - d * d).clamp(0.30, 1.0)
+        } else {
+            0.0
+        };
+        let frac = burst_frac.max(band_frac);
         let apply = core::mem::transmute::<usize, CondApplyFn>(b + COND_APPLY_CMD_RVA);
-        // 5-point Prandtl-Glauert fuselage-wrap ring on clean, non-colliding `reg_slot` IDs
-        // (`0xD0..0xD4`, well above GTA VI's own wing slots `0xAD..0xB6` so `is_new == 1` and
-        // our scale is always honored!). Wraps dorsal spine, ventral belly, wing-roots & canopy!
-        const SLOTS: [(u64, f32, f32, f32, f32, u8); 5] = [
-            (0xD0,  0.00, -0.80,  0.85, 7.5, 0), // dorsal mid-fuselage spine
-            (0xD1,  0.00, -0.80, -0.55, 7.0, 0), // ventral fuselage belly
-            (0xD2, -1.10, -0.95,  0.15, 6.8, 0), // left fuselage / wing-root
-            (0xD3,  1.10, -0.95,  0.15, 6.8, 1), // right fuselage / wing-root
-            (0xD4,  0.00,  0.40,  0.35, 6.0, 0), // forward mid-fuselage behind canopy
+        // 4-point 360-degree fuselage-centered Prandtl-Glauert shock collar on valid GTA VI
+        // vehicle PTFX slots `0xB7..0xBA` (immediately after Lazer's 10 wing slots `0xAD..0xB6`,
+        // where `0xD0..0xD4` was ignored!). Two horizontal discs (dorsal/ventral) + two 90-deg
+        // rolled vertical discs (left/right fuselage) wrap right around the mid-fuselage!
+        const SLOTS: [(u64, [f32; 16], f32, u8); 4] = [
+            // 0xB7: dorsal fuselage spine (horizontal)
+            (0xB7, [
+                1.0, 0.0, 0.0, 0.0,
+                0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 1.0, 0.0,
+                0.00, -0.60, 0.65, 1.0,
+            ], 7.5, 0),
+            // 0xB8: right mid-fuselage (rolled +90 deg around Y so condensation wraps vertically!)
+            (0xB8, [
+                0.0, 0.0, 1.0, 0.0,
+                0.0, 1.0, 0.0, 0.0,
+                -1.0, 0.0, 0.0, 0.0,
+                0.45, -0.60, 0.15, 1.0,
+            ], 7.0, 1),
+            // 0xB9: left mid-fuselage (rolled -90 deg around Y)
+            (0xB9, [
+                0.0, 0.0, -1.0, 0.0,
+                0.0, 1.0, 0.0, 0.0,
+                1.0, 0.0, 0.0, 0.0,
+                -0.45, -0.60, 0.15, 1.0,
+            ], 7.0, 0),
+            // 0xBA: ventral fuselage belly (horizontal)
+            (0xBA, [
+                1.0, 0.0, 0.0, 0.0,
+                0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 1.0, 0.0,
+                0.00, -0.60, -0.45, 1.0,
+            ], 7.0, 0),
         ];
-        for (slot, ox, oy, oz, base_scale, mirror) in SLOTS {
+        for (slot, offset_mat, base_scale, mirror) in SLOTS {
             let cmd = CondensationCmd {
                 entity_pool_id: pool_id,
                 _pad04: 0,
@@ -3346,15 +3435,10 @@ mod imp {
                 veh,
                 bone_idx: -1,
                 _pad2c: 0,
-                offset_mat: [
-                    1.0, 0.0, 0.0, 0.0,
-                    0.0, 1.0, 0.0, 0.0,
-                    0.0, 0.0, 1.0, 0.0,
-                    ox,  oy,  oz,  1.0,
-                ],
+                offset_mat,
                 speed_evo: frac,
                 angle_evo: frac,
-                scale: base_scale * (0.75 + 0.45 * frac),
+                scale: base_scale * (0.80 + 0.35 * frac),
                 mirror,
                 _pad7d: [0; 3],
             };
@@ -3927,13 +4011,22 @@ mod tests {
     #[test]
     fn afterburner_dry_mil_caps_and_wet_ab_boosts_jets_only() {
         let dry = compute_engine_throttle(1.0, 0, 1, false, 0, false, None, None, false, true, true, false, 145);
-        assert_eq!(dry, Some(0.80));
+        assert_eq!(dry, Some(0.62));
         let wet = compute_engine_throttle(1.0, 0, 1, false, 0, false, None, None, false, true, true, true, 145);
         assert!((wet.unwrap() - 1.45).abs() < 1e-4);
         let low = compute_engine_throttle(0.40, 0, 1, false, 0, false, None, None, false, true, true, true, 145);
         assert!((low.unwrap() - 0.40).abs() < 1e-4);
         let prop = compute_engine_throttle(1.0, 0, 1, false, 0, false, None, None, false, true, false, false, 145);
         assert_eq!(prop, Some(1.0));
+    }
+
+    #[test]
+    fn dry_mil_drag_caps_subsonic_below_mach_1() {
+        // Below 0.90 * 80 = 72 m/s -> zero Dry MIL drag.
+        assert_eq!(dry_mil_drag(70.0, 80.0, 0.016), 0.0);
+        // Above 72 m/s (e.g. 78 m/s) -> positive drag prevents crossing Mach 1 without Wet AB.
+        let d78 = dry_mil_drag(78.0, 80.0, 0.016);
+        assert!(d78 > 0.15, "expected Dry MIL governor drag at 78 m/s, got {d78}");
     }
 
     #[test]

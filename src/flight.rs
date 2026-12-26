@@ -171,9 +171,9 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
     // Thrust Reversers, Mach cone speed tracking) whenever piloting a plane.
     systems::physics_step(g, &veh);
 
-    // Uncap vehicle/entity max speed at ANY altitude while Wet Afterburner is active so fighter
-    // jets can smoothly accelerate past Mach 1.5 (120-150 m/s) even at sea level!
-    if systems::wet_ab_active() {
+    // Uncap vehicle/entity max speed at ANY altitude while piloting a jet so Wet Afterburner
+    // can smoothly accelerate past Mach 1.5 (120-165 m/s) even at sea level!
+    if systems::is_jet_active() || systems::wet_ab_active() {
         if let Ok(h) = veh.handle() {
             native_uncap_speed(g, h);
         }
@@ -206,7 +206,7 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
     // along the aircraft's nose (`fwd`) & lift (`up`) vectors ONLY when actively throttled and
     // NOT pitching nose-down — never forcing artificial `vel.z > 0` against pilot pitch inputs!
     let root_bypass_active = systems::root_ceiling_active();
-    if root_bypass_active && boost == ClimbBoost::Normal && pos.z < 1_200.0 {
+    if root_bypass_active && boost == ClimbBoost::Normal && pos.z < 1_000.0 {
         return Ok(Flow::Continue);
     }
 
@@ -219,6 +219,7 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
 
     let throttle = controls::value(g, CTRL_FLY_THROTTLE_UP)
         .max(controls::value(g, CTRL_VEH_ACCELERATE))
+        .max(systems::pilot_throttle())
         .max(if controls::pressed(g, controls::JUMP) {
             1.0
         } else {
@@ -234,16 +235,18 @@ fn physics_tick(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<Flow> {
 
     let mut adjusted = false;
     if root_bypass_active {
-        // High-altitude thin-air compensation (1,200m+) + optional Fast (2x) / Stratosphere (3x)
-        // boost: strictly along `fwd` + upright `up`, never fighting nose-down pitch or idle!
-        let alt_factor = ((pos.z - 1_200.0) / 800.0).clamp(0.0, 1.0);
+        // High-altitude thin-air restoration (1,000m+) + optional Fast (2x) / Stratosphere (3x):
+        // GTA VI's atmospheric density thins lift & thrust steeply approaching ~1,900m; restore
+        // sea-level forward thrust & upright wing lift smoothly along `fwd` + `up` so jets climb
+        // effortlessly past 1,900m -> 10,000m+ while keeping instant nose-down dive authority!
+        let alt_factor = ((pos.z - 1_000.0) / 800.0).clamp(0.0, 1.0);
         let extra = (mult - 1.0).max(0.0);
         let spd = vel.length();
-        let speed_headroom = (1.0 - (spd / 225.0).clamp(0.0, 1.0)).max(0.08);
-        let climbing_or_level = fwd.z > -0.05 && pitch_input <= 0.25;
-        if climbing_or_level && throttle > 0.20 && (alt_factor > 0.01 || extra > 0.0) {
-            let fwd_boost = ((0.55 * alt_factor + 0.45 * extra) * throttle * speed_headroom).min(2.4);
-            let lift_up = (0.24 * alt_factor * throttle * up.z.max(0.0)).min(0.45);
+        let speed_headroom = (1.0 - (spd / 225.0).clamp(0.0, 1.0)).max(0.12);
+        let climbing_or_level = fwd.z > -0.10 && pitch_input <= 0.25;
+        if climbing_or_level && throttle > 0.15 && (alt_factor > 0.01 || extra > 0.0) {
+            let fwd_boost = ((1.25 * alt_factor + 0.55 * extra) * throttle * speed_headroom).min(3.2);
+            let lift_up = (0.62 * alt_factor * throttle * up.z.max(0.0)).min(0.85);
             vel.x += fwd.x * fwd_boost + up.x * lift_up;
             vel.y += fwd.y * fwd_boost + up.y * lift_up;
             vel.z += fwd.z * fwd_boost + up.z * lift_up;
