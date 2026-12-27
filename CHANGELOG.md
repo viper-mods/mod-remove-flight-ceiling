@@ -1,5 +1,118 @@
 # Changelog
 
+## v0.6.4
+
+- **True Root Flight Ceiling & High-Altitude Aerodynamics (`>1,900 m` -> `100,000 m`)**:
+  - Patched GTA VI's `Aero_GetAirDensityAtAltitude` (`0x0523_ED70`) upper-altitude density knot (`0x0651_C2B4`, `rho[2]` `0.0f -> 1.0f`, cleanly restored on disable/unload) alongside `ceil_dens`, `ceil_z`, and `ceil_act`, restoring 100% native lift and full pitch/roll/yaw control authority past `1,900 m` / `2,000 m` with zero control lockout.
+- **Supersonic Wet Afterburner (`Mach 1.5–1.85+`) + Realistic Takeoff + DualSense 2-Stage Flame**:
+  - Fixed `SetEntityMaxSpeed` (`0x0275_1180`) entity physics wrapper argument (`[veh + 0x38]`) and replaced Newton-Raphson speed sqrt with exact IEEE-754 `fast_sqrt`, pushing Wet AB smoothly past `Mach 1.3` to `Mach 1.6–1.85+` while keeping takeoff (`<= 60 m/s`) 100% realistic/vanilla and Dry MIL capped around `~75 m/s`.
+  - Clean 2-stage afterburner flame on both DualSense and HOTAS without latching `[comp46 + 0x254]` bit `0x10`.
+- **360° Fuselage-Centered Mach 1 Shock Vapor Cone + Native Sonic Boom**:
+  - Synced native `FIRE::ADD_EXPLOSION` sonic boom with a 6-emitter 360° fuselage-centered Prandtl-Glauert condensation cone via `PlaneVfx_ApplyCondensationCmd` (`0x0339_3E60`, cross-shifted `m_InvertX=0/1` horizontal pairs + `±90°`-rolled dorsal/ventral vertical pair).
+- **No Weapon Camera Zoom (`cam_proj`, `0x04A2_47E0`)**:
+  - Added `No Weapon Camera Zoom` toggle hooking the render camera projection builder (`camFrame + 0x50`) to block weapon-aim FOV zoom-in on armed aircraft.
+- **HOTAS & Flight Systems Polish**:
+  - Fixed Pause menu resetting `Fly with HOTAS`, fixed HOTAS throttle 50% airborne floor, made F-18 G-Limiter Override (`Stick 6`) unmistakable, and fixed `crSkeleton` `bone_to_slot` resolution (`0x04DA_5964`).
+
+## v0.6.4-beta.7
+
+- **Fixed: >1,900 m plane flip eliminated + smooth, fast high-altitude climb with full control.**
+  - Removed `high_alt_control_torque` (which multiplied angular acceleration by aircraft mass into `Plane_ApplyAngularTorque`, causing an instant flip above `1,900 m`), while keeping Hook #17 (`CeilingLimitAction`, `0x00B8_5580`) that resolved the control lockout and boosting smooth linear climb restoration (`32 m/s²` fwd + `1.05g` upright lift).
+- **Fixed: Wet Afterburner breaks straight past Mach 1.3 (`104 m/s`) -> Mach 1.6–1.85+ (`130–148+ m/s`).**
+  - Calls GTA VI's `SetEntityMaxSpeed` (`0x0275_1180`, `300.0 m/s`) directly inside the 60/120 Hz physics solver whenever Wet AB is active and increases Wet AB drag-overcoming thrust (`wet_ab_accel_mps2`) so Lazer accelerates cleanly past `Mach 1.3` to `Mach 1.6–1.85+`.
+- **Fixed: DualSense Wet Afterburner visual plume now fires identically to HOTAS.**
+  - `ab_vfx_hook` now forces `comp46+0x254 |= 0x10` whenever `AB_WET_ACTIVE` is true (whether flying on DualSense or HOTAS), instead of gating the visual plume on `CFG_AB_SWITCH`.
+- **Fixed: 360° fuselage-centered Mach 1 shock cone (replaced wing-only `cond_vfx_hook`).**
+  - Stopped driving GTA VI's wing-surface condensation emitter from `cond_vfx_hook`; instead spawns a 2-ring, 8-point translucent white Prandtl-Glauert shock cone directly around the mid-fuselage behind the canopy via `PTFX_TRIGGER`, 100% synced to the `FIRE::ADD_EXPLOSION` sonic boom.
+- **Fixed: 3D visual Flaps & Airbrakes hook added on main per-frame skeleton pose worker (`skel_main`, `0x02BB_4390`).**
+  - Added Hook #18 (`0x02BB_4390`) alongside `skel_veh` (`0x0032_9710`) and `skel_sync` (`0x04DA_5670`) with the verified `crSkeleton` `bone_to_slot` (`+ total * 2`) offset so `airbrake=[2, 5]` and `aileron=[140, 154]` deflect on every rendered frame.
+- **Fixed: `No Weapon Camera Zoom` now locks gameplay camera FOV (`g_GameplayCamDirector + 0x1D0`) against weapon zoom-in.**
+  - Prevents GTA VI's follow-vehicle camera from narrowing FOV when selecting or firing cannons/missiles on Lazer and other armed aircraft.
+
+## v0.6.4-beta.6
+
+- **Fixed: Full pitch/roll/yaw control authority restored above `1,900 m` (no more control lockout!).**
+  - Added **Hook #17 (`CeilingLimitAction`, `RVA 0x00B8_5580`, `ceil_act:ok`)** to block GTA VI's above-ceiling boundary lockout even when vehicle/zone flag `0x452 & 2` bypasses `GetFlightCeilingZ`.
+  - Added smooth 60/120 Hz high-altitude rotational control torque restoration (`high_alt_control_torque` via `Plane_ApplyAngularTorque` `0x002C_94B0`) above `1,500 m`, so pitch, roll, and yaw stay crisp and responsive in thin air at `2,000 m – 10,000 m+`.
+- **Fixed: 3D visual Airbrakes & Flaps bone-slot indexing bug in `crSkeleton`.**
+  - Disassembly of `crSkeleton` (`0x04DA_5B4D`) revealed `bone_to_slot[bi]` sits at `(2 * active + 1) * 0x30 + total * 2 + bi * 2` (after `slot_to_bone[total]`); previously missing `+ total * 2` caused `rotate_skel_bone_x` inside `skel_veh` to read the wrong slot! Now rotates the exact live `airbrake_l/r` (`[2, 5]`) and `aileron_l/r` (`[140, 154]`) flaperon slots and logs the resolved slots for verification.
+- **Fixed: DualSense Afterburner now works immediately with `Fly with HOTAS` OFF.**
+  - `sys_ab_switch` saved in `viper.toml` no longer locks DualSense into Dry MIL when `Fly with HOTAS` is OFF; holding full throttle (`> 85%`) on DualSense automatically ignites supersonic Wet Afterburner.
+- **Tuned: Dry MIL cruise speed raised from `66 m/s` to `~75 m/s`.**
+  - Raised Dry MIL jet throttle cap (`0.62 -> 0.78`) and subsonic governor (`0.90 -> 0.94 * mach`, `~75.2 m/s` at `mach=80`) while keeping Dry MIL cleanly below Mach 1 until Wet AB is engaged.
+- **Fixed: Mach 1 fuselage vapor cone strictly synced to the sonic boom.**
+  - Synced vapor cone emission exclusively to the exact Mach 1 sonic boom crossing (`MACH_VAPOR_UNTIL_MS`), anchored `CondensationCmd` to chassis root `bone_idx = 0`, and added a 3-ring white mid-fuselage core PTFX shock collar right behind the cockpit.
+
+## v0.6.4-beta.5
+
+- **Fixed: High-altitude climb past `1,900 m` -> `10,000 m+` & Supersonic Wet Afterburner (`Mach 1.5–1.85+`) moved into GTA VI's native 60/120 Hz physics solver.**
+  - Previously, `wet_ab_accel` and high-altitude thin-air lift compensation ran inside the mod's `g.every(16)` script timer (which only runs at ~5–15 Hz on busy PCs), causing GTA VI's 60 Hz aerodynamic solver to overwhelm both and cap Lazer at `~1,900 m` altitude and `Mach 1.10`.
+  - Both now apply continuous forces in Newtons directly inside `Plane_AeroPhysicsSolver` (`solver_hook`) via GTA VI's native `Plane_ApplyLinearForce` (`0x002C_9260`) at full native physics rate:
+    - Above `1,000 m`, smoothly restores sea-level forward thrust (`24 m/s²`) and upright wing lift (`~0.96g`) by `1,700 m` (well before the `1,900 m` stall wall) while preserving instant nose-down dive control.
+    - In Wet Afterburner, applies quadratic-drag-overcoming forward thrust (`wet_ab_accel_mps2`) smoothly up to **Mach 1.85 (`148 m/s` at default `145%`, up to `170 m/s` at `165%`)**.
+    - In Dry MIL (when 2-stage AB switch is active), applies smooth subsonic drag (`dry_mil_decel_mps2`) to hold below Mach 1 (`~Mach 0.90–0.94`).
+- **Fixed: DualSense / gamepad pilots can now engage Wet Afterburner cleanly.**
+  - Binding a HOTAS `Afterburner` button no longer locks DualSense into Dry MIL when `Fly with HOTAS` is OFF; when flying on DualSense with 2-Stage Switch OFF, full throttle (`> 85%`) automatically engages supersonic Wet Afterburner.
+- **Fixed: 3D visual Airbrakes & Flaps hook switched off conflicted `skel_job` onto uncontested `skel_veh` (`0x0032_9710`) + `skel_sync` (`0x04DA_5670`).**
+  - Eliminates `skel_job:busy` conflict with ped/body mods so 3D flap/flaperon and airbrake bone deflections install cleanly and log confirmation on first frame.
+- **Fixed: Mach 1 shock vapor cone centered directly on the mid-fuselage.**
+  - Replaced oversized `scale 7.5` rotated emitters (which multiplied GTA VI's wing-emitter `+X` offset and threw the vapor cloud off to the right) with 4 inward-mirrored, identity-oriented emitters (`reg_slot 0xB7..0xBA`, `x = ±0.35`, `scale 1.7–1.9`) so the left/right condensation clouds overlap dead-center around the fuselage behind the cockpit.
+
+## v0.6.4-beta.4
+
+- **Fixed: High-altitude climb past `1,900 m` (all the way to `10,000 m+`) on both HOTAS and DualSense.**
+  - `flight.rs` now reads live `systems::pilot_throttle()` alongside game controls so HOTAS plane throttle is never missed above `1,000 m`, and smoothly restores full sea-level forward thrust & upright wing lift starting at `1,000 m` (reaching 100% by `1,800 m`, before GTA VI's `~1,900 m` thin-air stall wall) while preserving instant nose-down dive control.
+- **Fixed: Clear Dry MIL (< Mach 1) vs Wet Afterburner (Mach 1.5–1.8+ = `120–148+ m/s`) speed separation.**
+  - Binding an `Afterburner` HOTAS button now automatically activates 2-stage Dry MIL / Wet AB (no separate hidden toggle required).
+  - Dry MIL caps jet engine throttle at `62%` and enforces a smooth subsonic governor around `Mach 0.90–0.94` (`~72–75 m/s`) so you cannot break Mach 1 without engaging Wet Afterburner.
+  - Uncapped `SET_VEHICLE_MAX_SPEED` / `SET_ENTITY_MAX_SPEED` (`300 m/s`) at all altitudes for jets so Wet Afterburner cleanly breaks through the vanilla `Mach 1.26` (`100 m/s`) ceiling and surges past **Mach 1.5–1.8+**.
+- **Fixed: 360° fuselage-centered Mach 1 Prandtl-Glauert vapor cone (`reg_slot 0xB7..0xBA`).**
+  - Moved the fuselage Mach cone emitters off `0xD0..0xD4` (which were ignored outside GTA VI's vehicle PTFX slot range) onto `0xB7..0xBA` (immediately after Lazer's 10 wing slots `0xAD..0xB6`), oriented as 2 horizontal + 2 vertical 90°-rolled condensation discs centered right behind the cockpit (`Mach 0.95–1.06` band + `900 ms` Mach 1 boom burst), while keeping the `FIRE::ADD_EXPLOSION` sonic boom sound unchanged.
+- **New: `No Weapon Camera Zoom` toggle (default ON, in `Flight Systems -> Fighter & Aero` + `viper.toml`).**
+  - Suppresses aircraft weapon-aim camera zoom inputs (`INPUT_VEH_PLANE_AIM = 231`, `INPUT_VEH_FLY_ATTACK_CAMERA = 238`, `INPUT_VEH_AIM = 162`) while piloting planes or helicopters (both HOTAS and DualSense), stopping the camera from zooming in when firing weapons on the Lazer without affecting cannons or missiles (`232` / `230`).
+
+## v0.6.4-beta.3
+
+- **Fixed: 3D visual Flaps & Airbrakes hooks now install cleanly alongside ped/body mods (`skel_job:ok, skel_sync:ok`).**
+  - Replaced the conflicted `crSkeleton::PoseAndUpdateFused` (`0x04DA_5740`, already hooked by VIper's `anim_pose` runtime -> `skel_pose:busy`) with two 100%-uncontested callers (`SkelPoseJob_Run` at `0x048A_B3F0` and `crSkeleton::UpdateWrapper` at `0x04DA_5670`), so 3D flap/flaperon and airbrake bone deflections apply cleanly right after pose update and before GPU skinning alongside `model-replacement`, `appearance-menu`, and `vi_body`.
+- **Fixed: HOTAS throttle now drops smoothly all the way to 0% idle (no 50% cruise floor, no DualSense interference).**
+  - Added authoritative HOTAS throttle mixing (`mix_throttle`) on throttle slots (`4, 5, 10, 11`) so DualSense resting noise can never override a 0% HOTAS lever.
+  - Added direct `HOTAS_THROTTLE` injection into `Plane_AeroPhysicsSolver` (`flight_input + 0x00`), `PlaneAero_EngineThrust`, and `Engine_Update` (including smooth low-idle RPM slew below 48% throttle), eliminating GTA VI's ~50% airborne cruise floor on both single-engine (`Lazer`) and multi-engine (`jet2`) planes.
+- **Fixed: Supersonic Wet Afterburner now genuinely pushes `Lazer` past Mach 1.5 (`120–145+ m/s`).**
+  - Uncapped `SET_VEHICLE_MAX_SPEED` / `SET_ENTITY_MAX_SPEED` (`300 m/s`) at all altitudes whenever Wet AB is active (previously only ran above `700 m`).
+  - Upgraded Wet AB forward acceleration (`wet_ab_accel`) to overcome GTA VI's high-speed quadratic aerodynamic drag up to `148 m/s` at default `145%` boost (`~170 m/s` at `165%`), while Dry MIL remains subsonic/transonic (`~70–80 m/s`).
+- **Fixed: Mach 1 vapor cone now wraps around the fuselage as well as the wing-roots.**
+  - Moved our Mach burst condensation emitters off `reg_slot 0xB5..0xB7` (which collided with GTA VI's own wing slots `0xAD..0xB6`, causing `is_new == 0` so our scale was ignored!) onto clean, uncontested slots `0xD0..0xD4` arranged in a 5-point Prandtl-Glauert fuselage-wrap ring (`dorsal spine`, `ventral belly`, `left/right wing-roots`, `forward mid-fuselage`, `scale 6.0–7.5`, `520 ms` burst).
+
+## v0.6.4-beta.2
+
+- **Fixed: High-altitude climb past 1,900 m without losing lift or locking controls.**
+  - Added smooth thin-air thrust & wing-lift compensation above `1,200 m` strictly along the aircraft's nose (`fwd`) and upright lift (`up`) vectors when actively throttled and not pitching nose-down, so jets climb effortlessly past `2,500 m+` with 100% full pitch/dive/roll control and zero ceiling freeze.
+- **Fixed: Visible symmetric Mach 1 vapor cone + real in-game explosion sonic boom.**
+  - Replaced unloaded GTA V smoke PTFX names with a short-lived (`380 ms`) 3-point symmetric fuselage & wing-root burst (`reg_slot 0xB5/0xB6/0xB7`) via GTA VI's real loaded condensation shader (`PlaneVfx_ApplyCondensationCmd`), so the Mach vapor cloud expands symmetrically around the airframe and dissipates cleanly instead of trailing behind one wingtip.
+  - Replaced the soft synthesized WAV with GTA VI's real native `FIRE::ADD_EXPLOSION` (`0x6256DACF8290A709`, `type=4`, `damageScale=0.0`, `isAudible=true`, `isInvisible=true`, `cameraShake=0.45`, spawned 22 m behind the tail) for an unmistakable, thunderous in-game sonic boom with zero damage or fireball.
+- **Fixed: 3D visual Flaps & Airbrakes geometry on `Lazer` and `jet2` via post-skeleton hook.**
+  - Added Hook #15 (`crSkeleton::PoseAndUpdateFused`, `RVA 0x04DA_5740`) to apply flap/airbrake/flaperon bone pitch rotations (`airbrake=[2, 5]`, `aileron=[140, 154]`, plus dedicated `flap_l/r`) **after** GTA VI's skeleton pose update and **before** GPU skinning, so the game never overwrites the deflected 3D geometry.
+- **Improved: Unmistakable F-18 G-Limiter Override (`Stick 6`) authority contrast.**
+  - Added an authentic smooth `7.5 G` FBW pitch-rate cap when G-Limiter is in Normal mode so holding the F-18 paddle (`Stick 6`) unlocks an instant, unmistakable surge in pitch/roll/AoA authority (`1.60x` command + `1.50x` surface deflection + zero G-cap).
+
+## v0.6.4-beta.1
+
+- **Fixed: High-altitude complete loss of control / aircraft freezing in place.**
+  - `air_density_ceil_hook` (`0x0018_F670`) now returns GTA VI's exact below-ceiling sentinel (`-1.0f`) instead of `0.0f` ("at ceiling").
+  - Disabled the legacy v0.1.0 fake-velocity `set_velocity` pusher in `flight.rs` at `ClimbBoost::Normal (1x)` whenever root ceiling detours (`ceil_dens` & `ceil_z`) are active, preventing it from forcing artificial upward `vel.z` into high-altitude physics bounds and overriding nose-down pitch inputs on both HOTAS and DualSense.
+- **Fixed: Mach shock vapor cone placement + real audible Sonic Boom sound.**
+  - Removed the `COND_APPLY_CMD_RVA` wingtip-contrail trigger from `cond_vfx_hook` (which spawned a continuous contrail trailing from the right wingtip) and replaced it with symmetric, short-lived, non-trailing expanding condensation puffs around the mid-fuselage & wing-roots.
+  - Added hysteresis (`step_mach_boom_hysteresis`, re-arming below `0.92 * mach`) and a procedurally synthesized F/A-18 N-wave double-crack + sub-bass shockwave rumble sonic boom played asynchronously via `winmm.dll::PlaySoundA` alongside native condensation audio and camera shake.
+- **Fixed: 3D visual Flaps & Airbrakes geometry animation.**
+  - Fixed GTA VI bone JOAAT hashes (`flap_l = 0xEE6E598F`, `flap_r = 0x79E1F074`, `flaps_l = 0x8E93D3F2`, `flaps_r = 0x8E36D33C`, `airbrake_l = 0x85BD3B59`, `airbrake_r = 0xCCBDC959`, `spoiler = 0x8CB81681`, `aileron_l = 0x5D3A982F`, `aileron_r = 0xCBF1F588`).
+  - Added direct 60 Hz `crSkeleton` `TransformV` local/object bone pitch rotation (`apply_3d_surface_bones`) alongside `SetBoneAngle`, with automatic symmetric flaperon/spoiler fallback on `aileron_l/r` for fighters without dedicated flap/airbrake bones (`Lazer`, `jet2`).
+- **Fixed: `Fly with HOTAS` deactivating after exiting Pause/Start menu or reload.**
+  - `State::load` no longer lets a default `hotas_fly=false` in `viper.toml` downgrade an already-enabled in-game `hotas.fly=true` on config rev sync.
+  - `flyloop::tick` keeps HID handles open across Pause/Start menu transitions and never overwrites cached non-zero `ActionState` pointers with `0` if `state_of` transiently returns `0`.
+- **Fixed: F-18 G-Limiter Override (`glim_override`) maneuverability authority.**
+  - Holding/toggling G-Limiter Override now boosts raw pilot pitch/roll/yaw inputs (`1.45x`) in `solver_hook` AND amplifies primary aerodynamic control-surface deflections (`1.40x`) in `surf_deflect_hook` alongside clearing FBW auto-level flags (`aero+0x288`, `Comp19+0x10 bit 0x04`), with live edge logging for stick paddle confirmation.
+
 ## v0.6.3
 
 - **Fixed: Scaleform Instrument Panel HUD strictly restricted to Aircraft.**

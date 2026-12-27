@@ -397,6 +397,7 @@ pub struct Config {
     pub sys_cm_cooldown: u16,
     pub sys_ds_haptics: bool,
     pub sys_cold_start: bool,
+    pub sys_no_wpn_zoom: bool,
 }
 
 pub const K_ENABLED: &str = "hotas.fly";
@@ -421,6 +422,7 @@ pub const K_SYS_CM_SALVO: &str = "sys.cm_salvo";
 pub const K_SYS_CM_COOLDOWN: &str = "sys.cm_cooldown";
 pub const K_SYS_DS_HAPTICS: &str = "sys.ds_haptics";
 pub const K_SYS_COLD_START: &str = "sys.cold_start";
+pub const K_SYS_NO_WPN_ZOOM: &str = "sys.no_wpn_zoom";
 pub const K_UI_REV: &str = "hotas.ui_rev";
 /// Test hook (off unless built with `--features test-hook` and set in store.txt): synthetic device
 /// values from `hotas_test.txt`.
@@ -468,7 +470,12 @@ impl Config {
     /// Converts the Flight Systems portion into [`crate::systems::SysConfig`].
     pub fn sys_config(&self) -> crate::systems::SysConfig {
         crate::systems::SysConfig {
-            afterburner_switch: self.sys_ab_switch,
+            // Only gate Wet AB behind the 2-stage HOTAS switch when Fly with HOTAS is ON
+            // so DualSense / gamepad pilots can ALWAYS engage Wet AB at full throttle even if
+            // `sys_ab_switch` is saved ON in viper.toml!
+            afterburner_switch: self.enabled
+                && (self.sys_ab_switch || self.mod_buttons[ModAction::Afterburner as usize].is_some()),
+            hotas_enabled: self.enabled,
             afterburner_hold: self.sys_ab_hold,
             afterburner_boost_pct: self.sys_ab_boost,
             mach_cone: self.sys_mach_cone,
@@ -486,6 +493,7 @@ impl Config {
             cm_cooldown_ms: self.sys_cm_cooldown,
             ds_haptics: self.sys_ds_haptics,
             cold_start: self.sys_cold_start,
+            no_wpn_zoom: self.sys_no_wpn_zoom,
         }
     }
 
@@ -534,6 +542,7 @@ impl Config {
             sys_cm_cooldown: 1500,
             sys_ds_haptics: true,
             sys_cold_start: false,
+            sys_no_wpn_zoom: true,
         }
     }
 
@@ -564,6 +573,7 @@ impl Config {
         if let Some(v) = n16(K_SYS_CM_COOLDOWN) { c.sys_cm_cooldown = v.clamp(500, 5000); }
         if let Some(v) = b(K_SYS_DS_HAPTICS) { c.sys_ds_haptics = v; }
         if let Some(v) = b(K_SYS_COLD_START) { c.sys_cold_start = v; }
+        if let Some(v) = b(K_SYS_NO_WPN_ZOOM) { c.sys_no_wpn_zoom = v; }
         for f in FUNCS {
             let a = &mut c.axes[f as usize];
             let k = f.key();
@@ -606,6 +616,7 @@ impl Config {
         out.push((String::from(K_SYS_CM_COOLDOWN), format!("{}", self.sys_cm_cooldown)));
         out.push((String::from(K_SYS_DS_HAPTICS), format!("{}", self.sys_ds_haptics)));
         out.push((String::from(K_SYS_COLD_START), format!("{}", self.sys_cold_start)));
+        out.push((String::from(K_SYS_NO_WPN_ZOOM), format!("{}", self.sys_no_wpn_zoom)));
         for f in FUNCS {
             let a = &self.axes[f as usize];
             let k = f.key();
@@ -653,6 +664,7 @@ impl Config {
         if let Some(v) = n16("sys_cm_cooldown") { self.sys_cm_cooldown = v.clamp(500, 5000); }
         if let Some(v) = b("sys_ds_haptics") { self.sys_ds_haptics = v; }
         if let Some(v) = b("sys_cold_start") { self.sys_cold_start = v; }
+        if let Some(v) = b("sys_no_wpn_zoom") { self.sys_no_wpn_zoom = v; }
         for f in FUNCS {
             let a = &mut self.axes[f as usize];
             let k = f.key();
@@ -695,6 +707,7 @@ impl Config {
             "sys_cm_cooldown",
             "sys_ds_haptics",
             "sys_cold_start",
+            "sys_no_wpn_zoom",
         ] {
             out.push(String::from(k));
         }

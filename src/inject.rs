@@ -47,13 +47,20 @@ pub const ID_PLANE_PITCH: u16 = 227;
 /// Ground vehicle steering (`joaat("INPUT_VEH_MOVE_LR")`), used to feed HOTAS Yaw into
 /// plane nosewheel ground-taxi steering while on the runway.
 pub const ID_VEH_MOVE_LR: u16 = 154;
+/// Aircraft weapon camera-zoom / aim actions (suppressed when `No Weapon Camera Zoom` is ON,
+/// while `INPUT_VEH_PLANE_ATTACK = 232` & `INPUT_VEH_FLY_ATTACK = 230` remain untouched).
+pub const ID_PLANE_AIM: u16 = 231;
+pub const ID_FLY_ATTACK_CAM: u16 = 238;
+pub const ID_VEH_AIM: u16 = 162;
 
 /// The injected actions, by slot:
 /// - `0..6`: `INPUT_VEH_FLY_*` (helicopters + plane fallback in `0x1417FDC50`)
 /// - `6..12`: `INPUT_VEH_PLANE_*` (planes: primary `CPlane` input path)
 /// - `12`: `INPUT_VEH_MOVE_LR` (plane ground-taxi nosewheel steering from HOTAS Yaw)
-/// Slots from `13` up are free for the test hook when enabled.
-pub const SLOT_IDS: [u16; 13] = [
+/// - `13..16`: `INPUT_VEH_PLANE_AIM`, `INPUT_VEH_FLY_ATTACK_CAMERA`, `INPUT_VEH_AIM`
+///   (suppressed to `0.0` when `No Weapon Camera Zoom` is ON in an aircraft)
+/// Slots from `16` up are free for the test hook when enabled.
+pub const SLOT_IDS: [u16; 16] = [
     ID_ROLL,
     ID_PITCH,
     ID_YAW_LEFT,
@@ -67,6 +74,9 @@ pub const SLOT_IDS: [u16; 13] = [
     ID_PLANE_THROTTLE_UP,
     ID_PLANE_THROTTLE_DOWN,
     ID_VEH_MOVE_LR,
+    ID_PLANE_AIM,
+    ID_FLY_ATTACK_CAM,
+    ID_VEH_AIM,
 ];
 #[cfg(feature = "test-hook")]
 pub const SLOTS: usize = 72;
@@ -98,6 +108,7 @@ const NONE: u32 = u32::MAX;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static PAD_ACTIVE: AtomicBool = AtomicBool::new(false);
+static NO_WPN_ZOOM_ACTIVE: AtomicBool = AtomicBool::new(false);
 static STATES: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
 static VALUES: [AtomicU32; SLOTS] = [const { AtomicU32::new(NONE) }; SLOTS];
 #[cfg(feature = "test-hook")]
@@ -145,6 +156,11 @@ pub fn set_active(axes: bool, pad: bool) {
     PAD_ACTIVE.store(pad, Relaxed);
 }
 
+/// Suppresses aircraft weapon-aim camera zoom actions (`231`, `238`, `162`) while flying.
+pub fn set_no_wpn_zoom(active: bool) {
+    NO_WPN_ZOOM_ACTIVE.store(active, Relaxed);
+}
+
 #[cfg(feature = "test-hook")]
 pub fn active() -> (bool, bool) {
     (ACTIVE.load(Relaxed), PAD_ACTIVE.load(Relaxed))
@@ -176,6 +192,16 @@ pub fn mix(game: f32, hotas: Option<f32>) -> (f32, bool) {
     match hotas {
         Some(h) if fabs(h) >= fabs(game) => (h, true),
         _ => (game, false),
+    }
+}
+
+/// Authoritative mix for HOTAS throttle slots (`4, 5, 10, 11`): whenever the HOTAS throttle lever
+/// is active (`Some(h)`), it owns the throttle unconditionally so a resting/drifting DualSense
+/// trigger can never override a 0% idle HOTAS lever.
+pub fn mix_throttle(game: f32, hotas: Option<f32>) -> (f32, bool) {
+    match hotas {
+        Some(h) => (h, true),
+        None => (game, false),
     }
 }
 
@@ -234,12 +260,28 @@ mod imp {
 
     unsafe extern "system" fn value_hook(state: *const u8, raw: f32, flags: u32) -> f32 {
         let mut v = raw;
-        if ACTIVE.load(Relaxed) && !state.is_null() {
+        let axes_on = ACTIVE.load(Relaxed);
+        let no_zoom = NO_WPN_ZOOM_ACTIVE.load(Relaxed);
+        if (axes_on || no_zoom) && !state.is_null() {
             let s = state as usize;
             for i in 0..used_slots() {
                 if STATES[i].load(Relaxed) == s {
+                    if matches!(i, 13 | 14 | 15) {
+                        if no_zoom {
+                            v = 0.0;
+                        }
+                        break;
+                    }
+                    if !axes_on {
+                        break;
+                    }
                     let bits = VALUES[i].load(Relaxed);
-                    let (out, swapped) = mix(raw, (bits != NONE).then(|| f32::from_bits(bits)));
+                    let hotas_val = (bits != NONE).then(|| f32::from_bits(bits));
+                    let (out, swapped) = if matches!(i, 4 | 5 | 10 | 11) {
+                        mix_throttle(raw, hotas_val)
+                    } else {
+                        mix(raw, hotas_val)
+                    };
                     v = out;
                     #[cfg(feature = "test-hook")]
                     {
@@ -577,6 +619,13 @@ mod tests {
         assert_eq!(mix(-0.8, Some(0.4)), (-0.8, false), "the pad pushed further wins");
         assert_eq!(mix(0.3, None), (0.3, false));
         assert_eq!(mix(0.0, Some(0.0)), (0.0, true));
+    }
+
+    #[test]
+    fn throttle_mix_is_authoritative_over_pad_noise() {
+        assert_eq!(mix_throttle(0.50, Some(0.0)), (0.0, true));
+        assert_eq!(mix_throttle(0.85, Some(0.25)), (0.25, true));
+        assert_eq!(mix_throttle(0.50, None), (0.50, false));
     }
 
     #[test]

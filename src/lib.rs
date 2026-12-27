@@ -170,6 +170,7 @@ impl State {
 
         // Apply settings saved from the VIper Launcher custom UI whenever its revision is newer
         // than what was last synced to store.txt (or on first run before store.txt has HOTAS keys).
+        let stored_hotas_enabled = s.get_bool(fly::K_ENABLED).unwrap_or(false);
         let stored_rev = s.get(fly::K_UI_REV);
         let apply_launcher = match launcher.ui_rev.as_deref() {
             Some(rev) => stored_rev.as_deref() != Some(rev),
@@ -198,6 +199,11 @@ impl State {
                 .borrow_mut()
                 .cfg
                 .apply_launcher_overrides(|k| launcher.get_hotas(k));
+            // Never let a stale default `hotas_fly=false` in viper.toml deactivate a pilot's
+            // already-enabled in-game `Fly with HOTAS` toggle across hot-reloads / pause transitions.
+            if stored_hotas_enabled && !self.flyer.borrow().cfg.enabled {
+                self.flyer.borrow_mut().cfg.enabled = true;
+            }
             if let Some(rev) = launcher.ui_rev.as_deref() {
                 let _ = s.set(fly::K_UI_REV, rev);
             }

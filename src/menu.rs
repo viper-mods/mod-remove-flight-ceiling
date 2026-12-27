@@ -56,6 +56,7 @@ const ROW_FGT_GLIM_HOLD: usize = 10;
 const ROW_FGT_OVERG_BREAK: usize = 11;
 const ROW_FGT_OVERG_LIMIT: usize = 12;
 const ROW_FGT_OVERG_SECS: usize = 13;
+const ROW_FGT_NO_WPN_ZOOM: usize = 14;
 
 // Multi-Engine & Airliner sub-page.
 const ROW_AIR_ENG_MASTER: usize = 0;
@@ -948,6 +949,9 @@ impl ToolsMenu {
                 Row::action("Over-G Hold Time")
                     .detail(format!("{:.1} s", c.sys_overg_secs as f32 / 10.0))
                     .description("Seconds above G-Limit before structural failure occurs"),
+                Row::toggle("No Weapon Camera Zoom", c.sys_no_wpn_zoom).description(
+                    "Stops the camera from zooming in when using weapons on Lazer and other armed aircraft",
+                ),
             ],
         )
     }
@@ -1164,6 +1168,10 @@ impl ToolsMenu {
                 };
                 self.set_fly(g, |c| c.sys_overg_secs = next);
                 let _ = g.notify(&format!("Over-G Hold Time: {:.1} s", next as f32 / 10.0));
+            }
+            (ROW_FGT_NO_WPN_ZOOM, Some(on)) => {
+                self.set_fly(g, |c| c.sys_no_wpn_zoom = on);
+                let _ = g.notify(if on { "No Weapon Camera Zoom: ON" } else { "No Weapon Camera Zoom: OFF" });
             }
             _ => {}
         }
