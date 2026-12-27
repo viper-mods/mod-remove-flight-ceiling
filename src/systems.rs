@@ -3606,22 +3606,31 @@ mod imp {
             return;
         };
         let apply = core::mem::transmute::<usize, ApplyCondCmdFn>(b + APPLY_COND_CMD_RVA);
-        // 6 mirror-symmetric fuselage-centerline condensation emitters (verified 0x80-byte cmd layout
-        // from 0x0339_3A9E..0x0339_3B07 & 0x0339_3EF6):
-        // The condensation PTFX is 1-sided along +X; `[cmd + 0x7C]` (`ptfx + 0x388`) is `m_InvertX`
-        // (`0` = expands right +X, `1` = mirrors left -X). Pairing `invert_x = 0` & `1` at `x = 0.0`
-        // wraps the Mach 1 shock vapor cone 100% symmetrically around the fuselage and both wing roots!
-        const COLLAR: [(u64, [f32; 3], f32, u8); 6] = [
-            (0xD0, [0.00, -0.35,  0.45], 2.4, 0),
-            (0xD1, [0.00, -0.35,  0.45], 2.4, 1),
-            (0xD2, [0.00, -0.55, -0.25], 2.4, 0),
-            (0xD3, [0.00, -0.55, -0.25], 2.4, 1),
-            (0xD4, [0.00, -0.95,  0.10], 2.0, 0),
-            (0xD5, [0.00, -0.95,  0.10], 2.0, 1),
+        // 6-emitter 360° fuselage-centered Prandtl-Glauert Mach shock cone (verified 0x80-byte cmd
+        // layout from 0x0339_3A9E..0x0339_3B07 & 0x0339_3EF6):
+        // The condensation PTFX asset emits ~1.5..2.5 m along its local `+X` axis (or `-X` when
+        // `m_InvertX = 1`), which is why `x = 0.0` landed out on the left/right wings with a gap
+        // over the fuselage!
+        // Fix:
+        //   1. Cross-shift horizontal pairs INWARD (`x = -1.6, invert=0` & `x = +1.6, invert=1`)
+        //      so their baked lateral offset lands DEAD CENTER on the fuselage (`x = 0`)!
+        //   2. Add a ±90°-rolled vertical pair (`local +X = ±Z`, at `x = 0, z = ∓1.1`) so the
+        //      vapor collar wraps 360° over the dorsal spine AND ventral belly of the fuselage!
+        // Tuple: (slot_id, right_axis, up_axis, local_pos, scale, invert_x)
+        const CONE: [(u64, [f32; 3], [f32; 3], [f32; 3], f32, u8); 6] = [
+            // Upper fuselage horizontal pair (cross-shifted inward so clouds overlap dead-center at x = 0)
+            (0xD0, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [-1.60, -0.50,  0.25], 1.6, 0),
+            (0xD1, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [ 1.60, -0.50,  0.25], 1.6, 1),
+            // Lower fuselage horizontal pair (wraps underneath mid-fuselage)
+            (0xD2, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [-1.40, -0.85, -0.25], 1.6, 0),
+            (0xD3, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [ 1.40, -0.85, -0.25], 1.6, 1),
+            // Vertical ±90°-rolled pair (local +X points +Z up / -Z down right along the fuselage centerline!)
+            (0xD4, [0.0, 0.0,  1.0], [-1.0, 0.0, 0.0], [0.00, -0.55, -1.10], 1.5, 0),
+            (0xD5, [0.0, 0.0, -1.0], [ 1.0, 0.0, 0.0], [0.00, -0.55,  1.10], 1.5, 0),
         ];
         #[repr(C, align(16))]
         struct CondCmd([u8; 0x80]);
-        for (slot_id, offset, scale, invert_x) in COLLAR {
+        for (slot_id, right_ax, up_ax, offset, scale, invert_x) in CONE {
             let mut cmd = CondCmd([0u8; 0x80]);
             let p = cmd.0.as_mut_ptr();
             p.cast::<u32>().write_unaligned(pool_id);
@@ -3629,11 +3638,15 @@ mod imp {
             p.add(0x18).cast::<u32>().write_unaligned(ptfx_hash);
             p.add(0x20).cast::<*const u8>().write_unaligned(veh);
             p.add(0x28).cast::<i32>().write_unaligned(-1); // entity-space attachment
-            // Identity 3x3 rotation + local fuselage-centerline translation at +0x30..+0x70
+            // Orthonormal Mat34V (right, fwd=[0,1,0], up, pos) at +0x30..+0x70
             let m = p.add(0x30).cast::<f32>();
-            m.add(0).write_unaligned(1.0);
-            m.add(5).write_unaligned(1.0);
-            m.add(10).write_unaligned(1.0);
+            m.add(0).write_unaligned(right_ax[0]);
+            m.add(1).write_unaligned(right_ax[1]);
+            m.add(2).write_unaligned(right_ax[2]);
+            m.add(5).write_unaligned(1.0); // fwd = [0, 1, 0]
+            m.add(8).write_unaligned(up_ax[0]);
+            m.add(9).write_unaligned(up_ax[1]);
+            m.add(10).write_unaligned(up_ax[2]);
             m.add(12).write_unaligned(offset[0]);
             m.add(13).write_unaligned(offset[1]);
             m.add(14).write_unaligned(offset[2]);
@@ -3641,7 +3654,7 @@ mod imp {
             p.add(0x70).cast::<f32>().write_unaligned(1.0); // speed evo (0xF997622B)
             p.add(0x74).cast::<f32>().write_unaligned(1.0); // angle evo (0x0F3805B5)
             p.add(0x78).cast::<f32>().write_unaligned(scale); // scale
-            p.add(0x7C).write(invert_x); // m_InvertX: 0 = right (+X), 1 = left (-X) mirror!
+            p.add(0x7C).write(invert_x); // m_InvertX: 0 = +X, 1 = -X mirror
             apply(p);
             MACH_VFX_HITS.fetch_add(1, Relaxed);
         }
