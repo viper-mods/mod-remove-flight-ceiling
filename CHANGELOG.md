@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.6.4
+
+- **True Root Flight Ceiling & High-Altitude Aerodynamics (`>1,900 m` -> `100,000 m`)**:
+  - Patched GTA VI's `Aero_GetAirDensityAtAltitude` (`0x0523_ED70`) upper-altitude density knot (`0x0651_C2B4`, `rho[2]` `0.0f -> 1.0f`, cleanly restored on disable/unload) alongside `ceil_dens`, `ceil_z`, and `ceil_act`, restoring 100% native lift and full pitch/roll/yaw control authority past `1,900 m` / `2,000 m` with zero control lockout.
+- **Supersonic Wet Afterburner (`Mach 1.5–1.85+`) + Realistic Takeoff + DualSense 2-Stage Flame**:
+  - Fixed `SetEntityMaxSpeed` (`0x0275_1180`) entity physics wrapper argument (`[veh + 0x38]`) and replaced Newton-Raphson speed sqrt with exact IEEE-754 `fast_sqrt`, pushing Wet AB smoothly past `Mach 1.3` to `Mach 1.6–1.85+` while keeping takeoff (`<= 60 m/s`) 100% realistic/vanilla and Dry MIL capped around `~75 m/s`.
+  - Clean 2-stage afterburner flame on both DualSense and HOTAS without latching `[comp46 + 0x254]` bit `0x10`.
+- **360° Fuselage-Centered Mach 1 Shock Vapor Cone + Native Sonic Boom**:
+  - Synced native `FIRE::ADD_EXPLOSION` sonic boom with a 6-emitter 360° fuselage-centered Prandtl-Glauert condensation cone via `PlaneVfx_ApplyCondensationCmd` (`0x0339_3E60`, cross-shifted `m_InvertX=0/1` horizontal pairs + `±90°`-rolled dorsal/ventral vertical pair).
+- **No Weapon Camera Zoom (`cam_proj`, `0x04A2_47E0`)**:
+  - Added `No Weapon Camera Zoom` toggle hooking the render camera projection builder (`camFrame + 0x50`) to block weapon-aim FOV zoom-in on armed aircraft.
+- **HOTAS & Flight Systems Polish**:
+  - Fixed Pause menu resetting `Fly with HOTAS`, fixed HOTAS throttle 50% airborne floor, made F-18 G-Limiter Override (`Stick 6`) unmistakable, and fixed `crSkeleton` `bone_to_slot` resolution (`0x04DA_5964`).
+
 ## v0.6.4-beta.7
 
 - **Fixed: >1,900 m plane flip eliminated + smooth, fast high-altitude climb with full control.**
